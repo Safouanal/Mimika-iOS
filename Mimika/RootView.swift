@@ -2,6 +2,7 @@ import AVKit
 import Photos
 import PhotosUI
 import SwiftUI
+import Translation
 import UniformTypeIdentifiers
 
 struct RootView: View {
@@ -53,6 +54,9 @@ struct RootView: View {
             }
         }
         .tint(Palette.violet)
+        .translationTask(model.translationConfig) { session in
+            await model.consume(session: session)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.pauseForBackground() }
             if phase == .active { model.resumeIfNeeded() }
@@ -85,7 +89,7 @@ private struct WelcomeScreen: View {
                 .foregroundStyle(Palette.violet)
             Text("Comprenez chaque histoire.")
                 .font(.largeTitle.weight(.semibold))
-            Text("Préparez une vidéo personnelle. La transcription et la traduction utilisent les modèles du système quand ils sont là. La voix n’est pas clonée.")
+            Text("Préparez une vidéo personnelle. La dictée et la traduction passent par les modèles Apple. La voix est ensuite clonée sur l’iPhone, à partir de l’audio de la vidéo.")
                 .foregroundStyle(Palette.muted)
             NoteCard(text: "Mimika ne téléverse pas votre vidéo. Le système peut télécharger un modèle de langue Apple. Aucun outil de diagnostic n’a été ajouté.")
             PrimaryButton(title: "Commencer") { model.screen = .privacy }
@@ -102,7 +106,7 @@ private struct PrivacyScreen: View {
                 .font(.largeTitle.weight(.semibold))
             bullet("Le sélecteur Photos ou Fichiers suffit. L’accès à toute la photothèque n’est pas demandé.")
             bullet("La copie de travail reste dans l’app.")
-            bullet("Le clonage exigerait une voix que vous possédez ou que vous êtes autorisé à utiliser. Cette version ne clone pas.")
+            bullet("Le clonage n’utilise que l’audio de la vidéo importée. Il reste sur l’iPhone.")
             bullet("iOS peut suspendre le travail si vous quittez l’app. La progression est gardée.")
             PrimaryButton(title: "Choisir les langues") { model.acceptPrivacy() }
         }

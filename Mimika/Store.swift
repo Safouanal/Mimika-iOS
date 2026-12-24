@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import Translation
@@ -55,6 +56,7 @@ final class AppModel {
     var translationConfig: TranslationSession.Configuration?
     var pendingTexts: [String] = []
     var pendingResults: [String] = []
+    var translationError: String?
     private var translationContinuation: CheckedContinuation<Void, Error>?
     private var translationTimeout: Task<Void, Never>?
     private var activeTask: Task<Void, Never>?
@@ -262,17 +264,32 @@ final class AppModel {
         let continuation = translationContinuation
         translationContinuation = nil
         do {
-            var results: [String] = []
-            for text in pendingTexts {
-                try Task.checkCancellation()
-                let response = try await session.translate(text)
-                results.append(response.targetText)
-            }
-            pendingResults = results
+            try await translateNow(session)
             continuation?.resume()
         } catch {
+            translationError = error.localizedDescription
+            note("Traduction : \(error.localizedDescription)")
             continuation?.resume(throwing: error)
         }
+    }
+
+    private func translateNow(_ session: TranslationSession) async throws {
+        note("Traduction : acceptez le téléchargement Apple s’il s’affiche.")
+        try await session.prepareTranslation()
+        note("Modèle de traduction prêt. \(pendingTexts.count) passage(s).")
+        var results: [String] = []
+        for (index, text) in pendingTexts.enumerated() {
+            try Task.checkCancellation()
+            note("Traduction \(index + 1)/\(pendingTexts.count).")
+            do {
+                let response = try await session.translate(text)
+                results.append(response.targetText)
+            } catch {
+                note("Passage \(index + 1) : \(error.localizedDescription)")
+                results.append("")
+            }
+        }
+        pendingResults = results
     }
 
     private func runJob() async {
@@ -340,44 +357,56 @@ final class AppModel {
             }
 
             try set(&job, "translate", "active")
-            try await translate(draft: &draft, job: &job)
+            let didTranslate = try await translate(draft: &draft, job: &job)
             self.draft = draft
 
             try set(&job, "clone", "active")
-            job.steps[5].detail = "Premier passage : téléchargement du modèle PocketTTS sur cet iPhone. La vidéo reste ici."
-            self.job = job
             var dubbed: URL?
-            let translated = job.steps.first { $0.id == "translate" }?.state == "done"
             var cursor = 0.0
-            let lines: [(start: Double, text: String, language: LangCode)] = draft.segments.compactMap { segment in
+            let lines: [(start: Double, text: String, language: LangCode)] = draft.segments.flatMap { segment in
                 let start = cursor
-                cursor += draft.duration * Double(segment.share) / 100
-                guard translated, case .language(let code) = segment.effectiveDestination(), !segment.text.isEmpty else { return nil }
-                return (start, segment.text, code)
+                let window = draft.duration * Double(segment.share) / 100
+                cursor += window
+                guard didTranslate, case .language(let code) = segment.effectiveDestination() else {
+                    return [(start: Double, text: String, language: LangCode)]()
+                }
+                return Self.speechPieces(segment.text).map { (start: start, text: $0, language: code) }
             }
             if lines.isEmpty {
                 try set(&job, "clone", "skipped")
-                job.steps[5].detail = translated
+                job.steps[5].detail = didTranslate
                     ? "Aucun passage avec une destination de langue."
-                    : "Pas de texte traduit à prononcer. La voix n’est pas inventée."
+                    : (translationError ?? "Pas de texte traduit à prononcer. La voix n’est pas inventée.")
                 try set(&job, "mix", "skipped")
                 job.steps[6].detail = "Aucun mixage : pas de piste clonée."
             } else {
                 do {
+                    note("Découpe de la voix de référence.")
+                    job.steps[5].detail = "Téléchargement du modèle PocketTTS si c’est le premier passage. La vidéo reste sur l’iPhone."
+                    self.job = job
                     let reference = try await CloneEngine.shared.referenceClip(from: audio)
                     var clips: [(start: Double, audio: URL)] = []
-                    for line in lines {
+                    var placed: [LangCode: Double] = [:]
+                    for (index, line) in lines.enumerated() {
+                        note("Voix \(index + 1)/\(lines.count), \(line.language.name).")
+                        job.steps[5].detail = "Voix \(index + 1)/\(lines.count), \(line.language.name)."
+                        self.job = job
                         let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language)
-                        clips.append((line.start, wav))
+                        let at = max(line.start, placed[line.language] ?? line.start)
+                        clips.append((at, wav))
+                        let spoken = CMTimeGetSeconds(try await AVURLAsset(url: wav).load(.duration))
+                        placed[line.language] = at + max(0.2, spoken.isFinite ? spoken : 0.2)
                     }
                     try set(&job, "clone", "done")
                     job.steps[5].detail = "Voix clonée sur l’appareil avec PocketTTS. La ressemblance n’est pas mesurée."
                     try set(&job, "mix", "active")
+                    note("Mixage de la piste clonée.")
                     dubbed = try await MediaService.mix(video: videoURL, clips: clips)
                     job.producedVoice = true
                     try set(&job, "mix", "done")
-                    job.steps[6].detail = "Audio d’origine baissé. La voix clonée est posée sur les parts du texte, pas calée sur l’image."
+                    job.steps[6].detail = "Audio d’origine baissé. La voix clonée est posée à la suite des phrases."
                 } catch {
+                    note("Clonage : \(error.localizedDescription)")
                     try set(&job, "clone", "skipped")
                     job.steps[5].detail = error.localizedDescription
                     try set(&job, "mix", "skipped")
@@ -411,7 +440,7 @@ final class AppModel {
         }
     }
 
-    private func translate(draft: inout Draft, job: inout SavedJob) async throws {
+    private func translate(draft: inout Draft, job: inout SavedJob) async throws -> Bool {
         let groups = Dictionary(grouping: draft.segments.indices.filter { index in
             if case .language(let code) = draft.segments[index].effectiveDestination() {
                 return code != draft.segments[index].language && !draft.segments[index].text.isEmpty
@@ -424,53 +453,95 @@ final class AppModel {
             return "\(segment.language.rawValue)->\(target)"
         })
         if groups.isEmpty {
-            try set(&job, "translate", "skipped")
             job.steps[4].detail = "Aucune destination ne demande une traduction."
-            return
+            try set(&job, "translate", "skipped")
+            return false
         }
         guard #available(iOS 18, *) else {
+            job.steps[4].detail = "La traduction système demande iOS 18."
             try set(&job, "translate", "skipped")
-            return
+            return false
         }
+        translationError = nil
         var translated = 0
         for (_, indexes) in groups {
             let source = draft.segments[indexes[0]].language
             guard case .language(let target) = draft.segments[indexes[0]].effectiveDestination() else { continue }
             let availability = LanguageAvailability()
-            let status = await availability.status(
-                from: Locale.Language(identifier: source.localeIdentifier),
-                to: Locale.Language(identifier: target.localeIdentifier)
-            )
-            guard status == .installed || status == .supported else { continue }
-            let texts = indexes.map { draft.segments[$0].text }
-            pendingTexts = texts
+            let from = Locale.Language(identifier: source.rawValue)
+            let to = Locale.Language(identifier: target.rawValue)
+            let status = await availability.status(from: from, to: to)
+            note("Paire \(source.rawValue) → \(target.rawValue) : \(Self.statusName(status)).")
+            var pieces: [(index: Int, text: String)] = []
+            for index in indexes {
+                pieces.append(contentsOf: Self.speechPieces(draft.segments[index].text, limit: 400).map { (index, $0) })
+            }
+            pendingTexts = pieces.map(\.text)
             pendingResults = []
+            job.steps[4].detail = "\(source.name) → \(target.name). Acceptez le modèle Apple s’il est demandé."
+            self.job = job
             do {
-                try await requestTranslation(
-                    source: Locale.Language(identifier: source.localeIdentifier),
-                    target: Locale.Language(identifier: target.localeIdentifier)
-                )
-            } catch is TranslationWaitFailed {
-                continue
+                try await requestTranslation(source: from, target: to)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                translationError = error.localizedDescription
+                note("Session \(source.rawValue) → \(target.rawValue) : \(error.localizedDescription)")
                 continue
             }
-            for (offset, index) in indexes.enumerated() where offset < pendingResults.count {
-                draft.segments[index].text = pendingResults[offset]
+            var rebuilt: [Int: [String]] = [:]
+            for (offset, piece) in pieces.enumerated() where offset < pendingResults.count {
+                let text = pendingResults[offset].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                rebuilt[piece.index, default: []].append(text)
+            }
+            for (index, parts) in rebuilt {
+                draft.segments[index].text = parts.joined(separator: " ")
                 translated += 1
             }
         }
         if translated == 0 {
+            job.steps[4].detail = translationError ?? "Paire de langues non prête dans Traduction, ou la session système n’a pas répondu."
             try set(&job, "translate", "skipped")
-            job.steps[4].detail = "Paire de langues non prête dans Traduction, ou la session système n’a pas répondu."
-        } else {
-            try set(&job, "translate", "done")
+            return false
+        }
+        job.steps[4].detail = "Texte traduit par le modèle Apple, sur l’appareil."
+        try set(&job, "translate", "done")
+        return true
+    }
+
+    private static func statusName(_ status: LanguageAvailability.Status) -> String {
+        switch status {
+        case .installed: "installée"
+        case .supported: "à télécharger"
+        case .unsupported: "non proposée"
+        @unknown default: "inconnue"
         }
     }
 
-    private struct TranslationWaitFailed: Error {}
+    static func speechPieces(_ text: String, limit: Int = 280) -> [String] {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        var pieces: [String] = []
+        var current = ""
+        for word in cleaned.split(separator: " ", omittingEmptySubsequences: true) {
+            let next = current.isEmpty ? String(word) : current + " " + word
+            if next.count > limit, !current.isEmpty {
+                pieces.append(current)
+                current = String(word)
+            } else {
+                current = next
+            }
+        }
+        if !current.isEmpty { pieces.append(current) }
+        return pieces
+    }
+
+    private struct TranslationWaitFailed: LocalizedError {
+        var errorDescription: String? {
+            "Traduction Apple sans réponse. Acceptez le téléchargement de la langue, puis relancez."
+        }
+    }
 
     private func requestTranslation(source: Locale.Language, target: Locale.Language) async throws {
         try await withTaskCancellationHandler {
@@ -493,7 +564,7 @@ final class AppModel {
     private func armTranslationTimeout() {
         translationTimeout?.cancel()
         translationTimeout = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
             guard !Task.isCancelled else { return }
             self.failTranslation(TranslationWaitFailed())
         }
@@ -514,8 +585,8 @@ final class AppModel {
         let plan: [String: Any] = [
             "app": "Mimika",
             "kind": "dub-plan",
-            "generatedAudio": false,
-            "note": "Aucun audio doublé n’a été généré.",
+            "generatedAudio": dubbed != nil,
+            "note": dubbed == nil ? "Aucun audio doublé n’a été généré." : "Piste clonée mixée dans la vidéo.",
             "video": draft.fileName,
             "duration": draft.duration,
             "formatIntent": draft.wantsAudioOnly ? "audio" : "mp4",

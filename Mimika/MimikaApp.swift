@@ -1,5 +1,4 @@
 import SwiftUI
-import Translation
 
 @main
 struct MimikaApp: App {
@@ -9,9 +8,6 @@ struct MimikaApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .translationTask(model.translationConfig) { session in
-                    await model.consume(session: session)
-                }
         }
     }
 }
