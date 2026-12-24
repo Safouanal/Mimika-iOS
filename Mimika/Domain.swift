@@ -192,7 +192,7 @@ enum PlanLogic {
 enum VoiceCloneEngine {
     struct Unavailable: LocalizedError {
         var errorDescription: String? {
-            "Aucun clonage vocal. iOS n’offre pas d’API publique pour cloner la voix d’une vidéo, et Mimika n’ajoute pas de modèle distant ni de voix générique."
+            "Aucun clonage. iOS ne fournit pas d’API pour recréer la voix d’une personne à partir d’une vidéo. Une voix du système ne serait pas cette personne, donc elle n’est pas utilisée."
         }
     }
 

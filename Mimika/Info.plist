@@ -6,6 +6,8 @@
 	<false/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Mimika enregistre dans Photos uniquement le fichier que vous choisissez d’exporter.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Mimika transcrit la piste audio de votre vidéo sur cet iPhone. Le fichier n’est pas envoyé à un serveur Mimika.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>
