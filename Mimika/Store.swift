@@ -49,6 +49,7 @@ final class AppModel {
     var videoURL: URL?
     var audioURL: URL?
     var job: SavedJob?
+    var journal: [String] = []
     var statusLine = ""
     var freeBytes: Int64?
     var translationConfig: TranslationSession.Configuration?
@@ -188,6 +189,8 @@ final class AppModel {
             exportSubtitles: nil
         )
         screen = .processing
+        journal = []
+        note("Préparation lancée.")
         save()
         activeTask?.cancel()
         activeTask = Task { await runJob() }
@@ -202,6 +205,8 @@ final class AppModel {
     func retry() {
         job?.status = .running
         job?.error = nil
+        journal = []
+        note("Nouvel essai.")
         save()
         activeTask?.cancel()
         activeTask = Task { await runJob() }
@@ -283,12 +288,15 @@ final class AppModel {
             try await MediaService.extractAudio(from: videoURL, to: audio)
             audioURL = audio
             try set(&job, "audio", "done")
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: audio.path)[.size] as? NSNumber)?.intValue ?? 0
+            note("Audio extrait : \(bytes / 1024) Ko.")
 
             try set(&job, "speech", "active")
             let locale = Locale(identifier: (packs.contains(.fr) ? LangCode.fr : packs.first ?? .fr).localeIdentifier)
             var transcript = ""
             do {
                 let spoken = try await SpeechEngine.transcribe(audioURL: audio, locale: locale) { note in
+                    self.note(note)
                     guard var job = self.job, let index = job.steps.firstIndex(where: { $0.id == "speech" }) else { return }
                     job.steps[index].detail = note
                     self.job = job
@@ -298,6 +306,7 @@ final class AppModel {
                 try set(&job, "speech", "done")
                 job.steps[2].detail = spoken.note
             } catch {
+                note("Transcription arrêtée : \(error.localizedDescription)")
                 try set(&job, "speech", "skipped")
                 job.steps[2].detail = error.localizedDescription
             }
@@ -567,9 +576,25 @@ final class AppModel {
         try Task.checkCancellation()
         if let index = job.steps.firstIndex(where: { $0.id == id }) {
             job.steps[index].state = state
+            note("\(job.steps[index].title) : \(label(state))")
         }
         self.job = job
         save()
+    }
+
+    private func label(_ state: String) -> String {
+        switch state {
+        case "active": "en cours"
+        case "done": "terminée"
+        case "skipped": "passée"
+        default: state
+        }
+    }
+
+    func note(_ line: String) {
+        let clock = Date.now.formatted(date: .omitted, time: .standard)
+        journal.append("\(clock)  \(line)")
+        if journal.count > 40 { journal.removeFirst(journal.count - 40) }
     }
 
     private func notifyIfNeeded() {

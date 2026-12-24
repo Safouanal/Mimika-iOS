@@ -9,8 +9,8 @@ enum SpeechEngineError: LocalizedError {
     case localeUnsupported
     case assetMissing
     case empty
-
     case denied
+    case detail(String)
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +26,8 @@ enum SpeechEngineError: LocalizedError {
             "Aucune parole n’a été reconnue."
         case .denied:
             "L’accès à la reconnaissance vocale a été refusé. Autorisez-le dans Réglages > Mimika."
+        case .detail(let text):
+            text
         }
     }
 }
@@ -47,10 +49,14 @@ enum SpeechEngine {
             } catch SpeechEngineError.empty {
                 throw SpeechEngineError.empty
             } catch {
-                await progress("Le moteur long a échoué. Dictée par extraits…")
+                await progress("Moteur long : \(error.localizedDescription)")
             }
         } else {
-            await progress("Moteur long indisponible ici. Dictée par extraits…")
+            #if targetEnvironment(simulator)
+            await progress("Moteur long absent : le simulateur n’a pas ce modèle. Il faut un iPhone.")
+            #else
+            await progress("Moteur long indisponible sur cet iPhone. Dictée par extraits…")
+            #endif
         }
         return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale, progress: progress)
     }
@@ -136,28 +142,52 @@ private enum FileTranscriber {
     static func transcribe(audioURL: URL, preferred: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> SpeechEngine.Outcome {
         let locales = orderedLocales(preferred)
         var lastError: Error = SpeechEngineError.unavailable
+        var reasons: [String] = []
         for onDevice in [true, false] {
             for locale in locales {
-                if onDevice {
-                    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else { continue }
+                let name = locale.identifier(.bcp47)
+                guard let recognizer = SFSpeechRecognizer(locale: locale) else {
+                    let line = "\(name) : pas de moteur."
+                    reasons.append(line)
+                    await progress(line)
+                    continue
                 }
-                await progress(onDevice
-                    ? "Dictée sur l’appareil, \(locale.identifier(.bcp47))…"
-                    : "Dictée Apple, \(locale.identifier(.bcp47))…")
+                let mode = onDevice ? "sur l’appareil" : "réseau Apple"
+                if onDevice && !recognizer.supportsOnDeviceRecognition {
+                    let line = "\(name) : pas de dictée sur l’appareil."
+                    reasons.append(line)
+                    await progress(line)
+                    continue
+                }
+                if !recognizer.isAvailable {
+                    let line = "\(name) (\(mode)) : moteur indisponible."
+                    reasons.append(line)
+                    await progress(line)
+                    lastError = SpeechEngineError.detail(line)
+                    continue
+                }
+                await progress("\(name) (\(mode)) : extrait en cours.")
                 do {
                     let text = try await chunks(audioURL: audioURL, locale: locale, onDevice: onDevice, progress: progress)
                     if !text.isEmpty {
                         let note = onDevice
-                            ? "Dictée sur l’appareil (\(locale.identifier(.bcp47)), par extraits)."
+                            ? "Dictée sur l’appareil (\(name), par extraits)."
                             : "Dictée Apple hors de l’app : le modèle local n’était pas disponible. Ce n’est pas un serveur Mimika."
                         return SpeechEngine.Outcome(text: text, note: note)
                     }
+                    let line = "\(name) (\(mode)) : aucune parole reconnue."
+                    reasons.append(line)
+                    await progress(line)
                 } catch {
+                    let line = "\(name) (\(mode)) : \(error.localizedDescription)"
+                    reasons.append(line)
+                    await progress(line)
                     lastError = error
                 }
             }
         }
-        throw lastError
+        if reasons.isEmpty { throw lastError }
+        throw SpeechEngineError.detail(reasons.suffix(4).joined(separator: "\n"))
     }
 
     private static func orderedLocales(_ preferred: Locale) -> [Locale] {
@@ -208,7 +238,7 @@ private enum FileTranscriber {
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: 45_000_000_000)
-                throw SpeechEngineError.unavailable
+                throw SpeechEngineError.detail("Aucune réponse de la dictée après 45 s.")
             }
             let value = try await group.next() ?? ""
             group.cancelAll()

@@ -387,6 +387,14 @@ private struct ProcessingScreen: View {
             Text("Quitter l’app met la préparation en pause. Elle ne continue pas en tâche de fond.")
                 .font(.subheadline)
                 .foregroundStyle(Palette.muted)
+            if !model.journal.isEmpty {
+                Text(model.journal.joined(separator: "\n"))
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Palette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14))
+            }
             if let job = model.job {
                 ForEach(job.steps) { step in
                     HStack(alignment: .top, spacing: 10) {
