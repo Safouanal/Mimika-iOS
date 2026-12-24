@@ -286,7 +286,7 @@ final class AppModel {
 
             try set(&job, "speech", "active")
             let locale = Locale(identifier: (packs.contains(.fr) ? LangCode.fr : packs.first ?? .fr).localeIdentifier)
-            let transcript: String
+            var transcript = ""
             do {
                 transcript = try await SpeechEngine.transcribe(audioURL: audio, locale: locale)
                 job.transcript = transcript
@@ -294,7 +294,6 @@ final class AppModel {
             } catch {
                 try set(&job, "speech", "skipped")
                 job.steps[2].detail = error.localizedDescription
-                transcript = ""
             }
 
             try set(&job, "split", "active")
