@@ -333,19 +333,26 @@ final class AppModel {
                 let pieces = LanguageSplit.pieces(from: transcript)
                 let known = pieces.filter { $0.code != nil }
                 if !known.isEmpty {
-                    draft.segments = known.enumerated().map { offset, piece in
-                        Segment(
+                    let previous = draft.segments
+                    draft.segments = known.map { piece in
+                        let source = piece.code ?? .fr
+                        return Segment(
                             id: UUID(),
-                            language: piece.code ?? .fr,
+                            language: source,
                             share: piece.share,
                             forceSource: false,
-                            destination: piece.code == .fr ? .original : .language(.fr),
+                            destination: Self.dubDestination(source: source, previous: previous),
                             text: piece.text
                         )
                     }
                     let shares = PlanLogic.rescale(draft.segments.map(\.share))
                     for index in draft.segments.indices { draft.segments[index].share = shares[index] }
                     self.draft = draft
+                    let targets = Set(draft.segments.compactMap { segment -> String? in
+                        if case .language(let code) = segment.destination { return code.name }
+                        return nil
+                    }).sorted().joined(separator: ", ")
+                    note("Doublage visé : \(targets).")
                     try set(&job, "split", "done")
                     job.steps[3].detail = "Parts estimées d’après la longueur du texte, pas calées sur l’image."
                 } else {
@@ -357,6 +364,7 @@ final class AppModel {
             }
 
             try set(&job, "translate", "active")
+            let originals = Dictionary(uniqueKeysWithValues: draft.segments.map { ($0.id, $0.text) })
             let didTranslate = try await translate(draft: &draft, job: &job)
             self.draft = draft
 
@@ -367,20 +375,33 @@ final class AppModel {
                 let start = cursor
                 let window = draft.duration * Double(segment.share) / 100
                 cursor += window
-                guard didTranslate, case .language(let code) = segment.effectiveDestination() else {
+                let sourceText = originals[segment.id] ?? segment.text
+                let translated = didTranslate && segment.text != sourceText && !segment.text.isEmpty
+                let spokenLanguage: LangCode
+                let spokenText: String
+                if translated, case .language(let code) = segment.effectiveDestination() {
+                    spokenLanguage = code
+                    spokenText = segment.text
+                } else {
+                    spokenLanguage = segment.language
+                    spokenText = sourceText
+                }
+                guard !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     return [(start: Double, text: String, language: LangCode)]()
                 }
-                return Self.speechPieces(segment.text).map { (start: start, text: $0, language: code) }
+                return Self.speechPieces(spokenText).map { (start: start, text: $0, language: spokenLanguage) }
             }
             if lines.isEmpty {
                 try set(&job, "clone", "skipped")
-                job.steps[5].detail = didTranslate
-                    ? "Aucun passage avec une destination de langue."
-                    : (translationError ?? "Pas de texte traduit à prononcer. La voix n’est pas inventée.")
+                job.steps[5].detail = "Pas de texte transcrit à prononcer."
                 try set(&job, "mix", "skipped")
                 job.steps[6].detail = "Aucun mixage : pas de piste clonée."
             } else {
                 do {
+                    if !didTranslate {
+                        let reason = translationError ?? "La traduction n’a pas modifié le texte."
+                        note("\(reason) La voix clonée prononce le texte d’origine.")
+                    }
                     note("Découpe de la voix de référence.")
                     job.steps[5].detail = "Téléchargement du modèle PocketTTS si c’est le premier passage. La vidéo reste sur l’iPhone."
                     self.job = job
@@ -535,6 +556,15 @@ final class AppModel {
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    static func dubDestination(source: LangCode, previous: [Segment]) -> Destination {
+        let chosen = previous.compactMap { segment -> LangCode? in
+            guard !segment.forceSource, case .language(let code) = segment.destination else { return nil }
+            return code
+        }.first
+        if let chosen, chosen != source { return .language(chosen) }
+        return .language(source == .en ? .fr : .en)
     }
 
     private struct TranslationWaitFailed: LocalizedError {
