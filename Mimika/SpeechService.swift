@@ -1,4 +1,5 @@
 import AVFoundation
+import FluidAudio
 import Foundation
 import NaturalLanguage
 import Speech
@@ -39,26 +40,38 @@ enum SpeechEngine {
     }
 
     static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> Outcome {
+        #if targetEnvironment(simulator)
+        await progress("Simulateur : la dictée Apple n’existe pas. Modèle local.")
+        let text = try await LocalTranscriber.shared.transcribe(url: audioURL, progress: progress)
+        return Outcome(text: text, note: "Dictée locale FluidAudio. Le simulateur n’a pas la dictée Apple.")
+        #else
         await progress("Demande d’accès à la dictée…")
-        try await authorize()
-        if #available(iOS 26, *), SpeechTranscriber.isAvailable {
-            do {
-                await progress("Modèle de dictée longue, sur l’appareil…")
-                let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
-                return Outcome(text: text, note: "Transcription longue, modèle du système sur l’appareil.")
-            } catch SpeechEngineError.empty {
-                throw SpeechEngineError.empty
-            } catch {
-                await progress("Moteur long : \(error.localizedDescription)")
+        do {
+            try await authorize()
+            if #available(iOS 26, *), SpeechTranscriber.isAvailable {
+                do {
+                    await progress("Modèle de dictée longue, sur l’appareil…")
+                    let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
+                    return Outcome(text: text, note: "Transcription longue, modèle du système sur l’appareil.")
+                } catch SpeechEngineError.empty {
+                    await progress("Moteur long : aucune parole.")
+                } catch {
+                    await progress("Moteur long : \(error.localizedDescription)")
+                }
+            } else {
+                await progress("Moteur long indisponible. Dictée par extraits…")
             }
-        } else {
-            #if targetEnvironment(simulator)
-            await progress("Moteur long absent : le simulateur n’a pas ce modèle. Il faut un iPhone.")
-            #else
-            await progress("Moteur long indisponible sur cet iPhone. Dictée par extraits…")
-            #endif
+            return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale, progress: progress)
+        } catch {
+            await progress("Dictée Apple impossible. Modèle local…")
+            do {
+                let text = try await LocalTranscriber.shared.transcribe(url: audioURL, progress: progress)
+                return Outcome(text: text, note: "Dictée locale FluidAudio. Le service Apple n’a pas abouti.")
+            } catch let local {
+                throw SpeechEngineError.detail("Apple : \(error.localizedDescription)\nLocal : \(local.localizedDescription)")
+            }
         }
-        return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale, progress: progress)
+        #endif
     }
 
     private static func authorize() async throws {
@@ -299,6 +312,31 @@ private final class SpeechGate: @unchecked Sendable {
 
     func cancel() {
         finish(.failure(CancellationError()))
+    }
+}
+
+private actor LocalTranscriber {
+    static let shared = LocalTranscriber()
+    private var manager: AsrManager?
+
+    func transcribe(url: URL, progress: @escaping @MainActor (String) -> Void) async throws -> String {
+        await progress("Modèle de dictée local : téléchargement la première fois.")
+        let engine = try await ready()
+        await progress("Dictée locale en cours.")
+        var state = TdtDecoderState.make()
+        let result = try await engine.transcribe(url, decoderState: &state)
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw SpeechEngineError.empty }
+        return text
+    }
+
+    private func ready() async throws -> AsrManager {
+        if let manager { return manager }
+        let models = try await AsrModels.downloadAndLoad(version: .v3)
+        let created = AsrManager()
+        try await created.loadModels(models)
+        manager = created
+        return created
     }
 }
 
