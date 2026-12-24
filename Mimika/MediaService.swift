@@ -65,16 +65,10 @@ enum MediaService {
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw MediaError.exportFailed
         }
-        session.outputURL = destination
-        session.outputFileType = .m4a
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            session.exportAsynchronously {
-                if session.status == .completed {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: session.error ?? MediaError.exportFailed)
-                }
-            }
+        do {
+            try await session.export(to: destination, as: .m4a)
+        } catch {
+            throw MediaError.exportFailed
         }
     }
 

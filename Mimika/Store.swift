@@ -482,10 +482,10 @@ final class AppModel {
                     "text": segment.text,
                     "destination": {
                         switch segment.effectiveDestination() {
-                        case .original: "original"
-                        case .language(let code): code.rawValue
+                        case .original: return "original"
+                        case .language(let code): return code.rawValue
                         }
-                    } as String
+                    }()
                 ]
             }
         ]
