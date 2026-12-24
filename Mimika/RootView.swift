@@ -72,8 +72,8 @@ struct RootView: View {
     private func goBack() {
         switch model.screen {
         case .privacy: model.screen = .welcome
-        case .packs: model.screen = .home
-        case .importMedia: model.screen = .packs
+        case .importMedia: model.screen = .home
+        case .packs: model.screen = .settings
         case .languages: model.screen = .importMedia
         case .confirm: model.screen = .languages
         case .processing, .result: model.screen = .home
@@ -90,14 +90,14 @@ private struct WelcomeScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("VOTRE VIDÉO, VOTRE LANGUE")
+            Text("VOTRE VIDÉO")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Palette.violet)
-            Text("Comprenez chaque histoire.")
-                .font(.largeTitle.weight(.semibold))
-            Text("Préparez une vidéo personnelle. La dictée et la traduction passent par les modèles Apple. La voix est ensuite clonée sur l’iPhone, à partir de l’audio de la vidéo.")
+            ScreenTitle(text: "Une autre langue, la même voix.")
+            Text("Mimika écrit ce qui est dit, le traduit, puis le redit avec la voix de la vidéo. Rien n’est envoyé.")
+                .font(.body)
                 .foregroundStyle(Palette.muted)
-            NoteCard(text: "Mimika ne téléverse pas votre vidéo. Le système peut télécharger un modèle de langue Apple. Aucun outil de diagnostic n’a été ajouté.")
+            NoteCard(text: "Vous devez avoir le droit d’utiliser les voix présentes dans la vidéo.")
             PrimaryButton(title: "Commencer") { model.screen = .privacy }
         }
     }
@@ -108,13 +108,11 @@ private struct PrivacyScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Avant d’ouvrir une vidéo.")
-                .font(.largeTitle.weight(.semibold))
-            bullet("Le sélecteur Photos ou Fichiers suffit. L’accès à toute la photothèque n’est pas demandé.")
-            bullet("La copie de travail reste dans l’app.")
-            bullet("Le clonage n’utilise que l’audio de la vidéo importée. Il reste sur l’iPhone.")
-            bullet("iOS peut suspendre le travail si vous quittez l’app. La progression est gardée.")
-            PrimaryButton(title: "Choisir les langues") { model.acceptPrivacy() }
+            ScreenTitle(text: "Tout reste sur l’iPhone.")
+            bullet("Vous choisissez une vidéo. L’app ne parcourt pas toute la photothèque.")
+            bullet("La transcription, la traduction et la voix se font sur l’appareil.")
+            bullet("Gardez l’app ouverte pendant le doublage. Il s’arrête si vous la quittez.")
+            PrimaryButton(title: "C’est compris") { model.acceptPrivacy() }
         }
     }
 
@@ -133,20 +131,33 @@ private struct HomeScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Une vidéo. Un plan clair.")
-                .font(.largeTitle.weight(.semibold))
-            Text("Pas de fil, pas de voix générique. Nom de travail.")
+            ScreenTitle(text: "Doubler une vidéo")
+            Text("Choisissez une vidéo, la langue, puis lancez. Le résultat se regarde ici.")
+                .font(.body)
                 .foregroundStyle(Palette.muted)
             if let job = model.job {
-                NoteCard(text: job.status == .ready ? "Plan enregistré. Aucune piste doublée." : "Préparation en attente.")
-                QuietButton(title: "Reprendre") {
+                NoteCard(text: homeStatus(job))
+                QuietButton(title: job.status == .ready ? "Voir la vidéo" : "Reprendre le doublage") {
                     model.screen = job.status == .ready ? .result : .processing
                     model.resumeIfNeeded()
                 }
             }
-            PrimaryButton(title: "Choisir une vidéo") {
-                model.screen = model.packs.isEmpty ? .packs : .importMedia
-            }
+            PrimaryButton(title: "Choisir une vidéo") { model.screen = .importMedia }
+        }
+    }
+
+    private func homeStatus(_ job: SavedJob) -> String {
+        switch job.status {
+        case .ready:
+            return job.producedVoice ? "Votre dernière vidéo est doublée." : "Le dernier passage n’a pas produit de voix."
+        case .failed:
+            return "Le dernier doublage s’est arrêté. Vous pouvez le reprendre."
+        case .cancelled:
+            return "Le dernier doublage a été annulé."
+        case .paused:
+            return "Le doublage est en pause."
+        case .running:
+            return "Un doublage est en cours."
         }
     }
 }
@@ -156,10 +167,9 @@ private struct PacksScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Choisissez vos langues.")
-                .font(.largeTitle.weight(.semibold))
-            Text("Aucun fichier de modèle n’est embarqué. La taille réelle n’est pas affichée, parce qu’elle n’est pas connue avant que le système l’installe.")
-                .font(.subheadline)
+            ScreenTitle(text: "Langues utilisées")
+            Text("Cochez les langues que vous voulez entendre. Le français est déjà inclus.")
+                .font(.body)
                 .foregroundStyle(Palette.muted)
             ForEach(LangCode.allCases) { code in
                 Toggle(isOn: Binding(
@@ -172,12 +182,10 @@ private struct PacksScreen: View {
                 .frame(minHeight: 44)
             }
             if let free = model.freeBytes {
-                NoteCard(text: "Espace libre annoncé pour cette app : \(PlanLogic.formatBytes(free)).")
-            } else {
-                NoteCard(text: "L’espace libre n’a pas pu être lu.", tone: Palette.coral)
+                NoteCard(text: "Espace libre : \(PlanLogic.formatBytes(free)).")
             }
-            PrimaryButton(title: "Continuer", disabled: model.packs.isEmpty) {
-                model.screen = .importMedia
+            PrimaryButton(title: "Enregistrer", disabled: model.packs.isEmpty) {
+                model.screen = .settings
             }
         }
     }
@@ -190,18 +198,19 @@ private struct ImportScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Choisissez une vidéo.")
-                .font(.largeTitle.weight(.semibold))
-            Text("Uniquement une vidéo que vous êtes autorisé à modifier.")
+            ScreenTitle(text: "Quelle vidéo ?")
+            Text("Une vidéo dont vous pouvez modifier le son.")
+                .font(.body)
                 .foregroundStyle(Palette.muted)
             PhotosPicker(selection: $pickerItem, matching: .videos) {
-                Text("Photos")
+                Text("Depuis Photos")
                     .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 52)
             }
             .buttonStyle(.borderedProminent)
             .tint(Palette.ink)
-            QuietButton(title: "Fichiers") { showFiles = true }
+            QuietButton(title: "Depuis Fichiers") { showFiles = true }
             if !model.statusLine.isEmpty {
                 NoteCard(text: model.statusLine, tone: Palette.coral)
             }
@@ -247,69 +256,75 @@ private struct LanguagesScreen: View {
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 14) {
-            Text("Vérifiez les langues.")
-                .font(.largeTitle.weight(.semibold))
+            ScreenTitle(text: "Doubler en quelle langue ?")
             if let draft = model.draft {
-                Text("\(draft.fileName) · \(PlanLogic.formatDuration(draft.duration)) · \(PlanLogic.formatBytes(draft.byteCount))")
+                Text("\(draft.fileName) · \(PlanLogic.formatDuration(draft.duration))")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
-                NoteCard(text: "Si la transcription n’a pas encore tourné, indiquez les langues vous-même. Les parts doivent totaliser 100 %.")
+                Text("La langue parlée est vérifiée après la transcription. Choisissez surtout la langue que vous voulez entendre.")
+                    .font(.body)
+                    .foregroundStyle(Palette.muted)
                 ForEach(draft.segments) { segment in
-                    segmentCard(segment)
+                    segmentCard(segment, single: draft.segments.count == 1)
                 }
-                QuietButton(title: "Ajouter une langue") { model.addSegment() }
-                PrimaryButton(title: "Vérifier le plan", disabled: draft.segments.isEmpty) {
+                if draft.segments.count == 1 {
+                    QuietButton(title: "La vidéo mélange plusieurs langues") { model.addSegment() }
+                }
+                PrimaryButton(title: "Continuer", disabled: draft.segments.isEmpty) {
                     model.screen = .confirm
                 }
             }
         }
     }
 
-    private func segmentCard(_ segment: Segment) -> some View {
+    private func segmentCard(_ segment: Segment, single: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Langue", selection: Binding(
+            if !single {
+                Text("Passage")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.muted)
+            }
+            Picker("Langue parlée", selection: Binding(
                 get: { segment.language },
                 set: { value in
                     guard var draft = model.draft, let index = draft.segments.firstIndex(where: { $0.id == segment.id }) else { return }
                     draft.segments[index].language = value
-                    if draft.segments[index].forceSource { draft.segments[index].destination = .language(value) }
+                    draft.segments[index].forceSource = false
                     model.draft = draft
                 }
             )) {
                 ForEach(LangCode.allCases) { Text($0.name).tag($0) }
             }
-            Text("Part \(segment.share) %")
-                .font(.subheadline.weight(.semibold))
-            Slider(value: Binding(
-                get: { Double(segment.share) },
-                set: { model.updateShare(segment.id, to: Int($0.rounded())) }
-            ), in: 0...100, step: 1)
-            Picker("Destination", selection: Binding(
-                get: { segment.forceSource ? Destination.language(segment.language) : segment.destination },
+            .pickerStyle(.menu)
+            Picker("Doubler en", selection: Binding(
+                get: {
+                    if case .language(let code) = segment.destination { return code }
+                    return LangCode.en
+                },
                 set: { value in
                     guard var draft = model.draft, let index = draft.segments.firstIndex(where: { $0.id == segment.id }) else { return }
-                    draft.segments[index].destination = value
+                    draft.segments[index].destination = .language(value)
+                    draft.segments[index].forceSource = false
                     model.draft = draft
                 }
             )) {
-                Text("Garder l’original").tag(Destination.original)
-                ForEach(LangCode.allCases) { Text($0.name).tag(Destination.language($0)) }
+                ForEach(LangCode.allCases) { Text($0.name).tag($0) }
             }
-            .disabled(segment.forceSource)
-            Toggle("Forcer la langue source", isOn: Binding(
-                get: { segment.forceSource },
-                set: { value in
-                    guard var draft = model.draft, let index = draft.segments.firstIndex(where: { $0.id == segment.id }) else { return }
-                    draft.segments[index].forceSource = value
-                    if value { draft.segments[index].destination = .language(draft.segments[index].language) }
-                    model.draft = draft
-                }
-            ))
-            Button("Retirer") { model.removeSegment(segment.id) }
-                .frame(minHeight: 44)
+            .pickerStyle(.menu)
+            if !single {
+                Text("Part de la vidéo · \(segment.share) %")
+                    .font(.subheadline.weight(.semibold))
+                Slider(value: Binding(
+                    get: { Double(segment.share) },
+                    set: { model.updateShare(segment.id, to: Int($0.rounded())) }
+                ), in: 0...100, step: 1)
+                Button("Retirer ce passage") { model.removeSegment(segment.id) }
+                    .frame(minHeight: 44)
+            }
         }
         .padding(12)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
     }
 }
 
@@ -321,25 +336,15 @@ private struct ConfirmScreen: View {
         if let draft = model.draft {
             let issues = PlanLogic.issues(draft: draft, packs: model.packs, usage: model.usage, now: Date())
             VStack(alignment: .leading, spacing: 14) {
-                Text("Avant de préparer.")
-                    .font(.largeTitle.weight(.semibold))
+                ScreenTitle(text: "Lancer le doublage")
                 Text(PlanLogic.uncalibratedEstimate(draft.duration))
-                    .font(.subheadline)
-                Picker("Format", selection: Binding(
-                    get: { draft.wantsAudioOnly },
-                    set: { value in
-                        var next = draft
-                        next.wantsAudioOnly = value
-                        model.draft = next
-                    }
-                )) {
-                    Text("MP4 · vidéo d’origine").tag(false)
-                    Text("Sans copie vidéo").tag(true)
-                }
-                .pickerStyle(.segmented)
-                Text("Le format est noté dans le plan. La piste voix clonée n’est pas produite.")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(Palette.muted)
+                Text(draft.segments.map { segment in
+                    let target: String = if case .language(let code) = segment.destination { code.name } else { "anglais" }
+                    return "\(segment.language.name) → \(target)"
+                }.joined(separator: " · "))
+                    .font(.headline)
                 Toggle(isOn: Binding(
                     get: { draft.consent },
                     set: { value in
@@ -348,10 +353,10 @@ private struct ConfirmScreen: View {
                         model.draft = next
                     }
                 )) {
-                    Text("J’ai le droit d’utiliser les voix de cette vidéo, ou j’ai l’accord des personnes concernées. Utiliser une voix sans autorisation n’est pas permis.")
-                        .font(.subheadline)
+                    Text("J’ai le droit d’utiliser les voix de cette vidéo.")
+                        .font(.body)
                 }
-                TextField("Nom du profil local, facultatif", text: Binding(
+                TextField("Nom pour vous en souvenir, facultatif", text: Binding(
                     get: { draft.profileLabel },
                     set: { value in
                         var next = draft
@@ -360,29 +365,26 @@ private struct ConfirmScreen: View {
                     }
                 ))
                 .textFieldStyle(.roundedBorder)
-                Text("Un profil est un rappel de cet accord. Aucun échantillon n’est enregistré.")
-                    .font(.caption)
-                    .foregroundStyle(Palette.muted)
                 ForEach(issues, id: \.self) { issue in
                     NoteCard(text: issueText(issue), tone: Palette.coral)
                     if case .pack(let code) = issue {
-                        Button("Inclure \(code.name)") { model.include(code) }
+                        Button("Ajouter \(code.name)") { model.include(code) }
                             .frame(minHeight: 44)
                     }
                 }
-                NoteCard(text: Quota.paidPlanConfigured ? "Plan supérieur configuré." : "Quota gratuit provisoire : \(PlanLogic.formatDuration(Quota.freeDailySourceSeconds)) de vidéo source par jour. Le plan supérieur n’est pas configuré : aucun achat n’est proposé. Rien n’est décompté tant qu’aucune voix n’est produite.")
-                PrimaryButton(title: "Préparer", disabled: !issues.isEmpty) { model.start() }
+                NoteCard(text: "Jusqu’à \(PlanLogic.formatDuration(Quota.freeDailySourceSeconds)) de vidéo par jour. Rien n’est payant.")
+                PrimaryButton(title: "Lancer", disabled: !issues.isEmpty) { model.start() }
             }
         }
     }
 
     private func issueText(_ issue: PlanLogic.Issue) -> String {
         switch issue {
-        case .consent: "Cochez l’accord avant de continuer."
+        case .consent: "Cochez que vous avez le droit d’utiliser ces voix."
         case .segments: "Ajoutez au moins une langue."
-        case .shares: "Les parts doivent totaliser 100 %."
-        case .quota: "Cette vidéo dépasse le quota gratuit provisoire. Aucun achat n’est proposé."
-        case .pack(let code): "\(code.name) est dans le plan, mais pas dans les langues préparées."
+        case .shares: "Les parts de la vidéo doivent totaliser 100 %."
+        case .quota: "Cette vidéo dépasse les 10 minutes du jour."
+        case .pack(let code): "Ajoutez \(code.name) dans Réglages, langues utilisées."
         }
     }
 }
@@ -396,7 +398,7 @@ private struct ProcessingScreen: View {
                 .font(.system(size: 32, weight: .bold))
                 .foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Quitter l’app met la préparation en pause. Elle ne continue pas en tâche de fond.")
+            Text("Gardez l’app ouverte. Le doublage s’arrête si vous la quittez.")
                 .font(.body)
                 .foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -552,8 +554,7 @@ private struct CompareScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Original contre résultat.")
-                .font(.largeTitle.weight(.semibold))
+            ScreenTitle(text: "Original et résultat")
             Text("Original").font(.headline)
             if let url = model.videoURL {
                 VideoPlayer(player: AVPlayer(url: url))
@@ -566,7 +567,7 @@ private struct CompareScreen: View {
                     .frame(height: 200)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             } else {
-                NoteCard(text: "Pas de piste clonée pour cette préparation.", tone: Palette.coral)
+                NoteCard(text: "Pas encore de voix clonée pour cette vidéo.", tone: Palette.coral)
             }
         }
     }
@@ -578,13 +579,11 @@ private struct SettingsScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Votre espace.")
-                .font(.largeTitle.weight(.semibold))
+            ScreenTitle(text: "Réglages")
             Text("Langue de l’app : français.")
-            Text("Langues préparées : \(model.packs.map(\.name).sorted().joined(separator: " · "))")
-                .font(.subheadline)
-            Button("Profils vocaux (\(model.profiles.count))") { model.screen = .profiles }
-                .frame(minHeight: 44)
+                .foregroundStyle(Palette.muted)
+            QuietButton(title: "Langues utilisées") { model.screen = .packs }
+            QuietButton(title: "Accords enregistrés (\(model.profiles.count))") { model.screen = .profiles }
             HStack {
                 Text("Arabe")
                 Spacer()
@@ -592,14 +591,11 @@ private struct SettingsScreen: View {
                     .font(.caption.weight(.bold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Palette.line, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Palette.line, in: Capsule())
             }
             .frame(minHeight: 44)
-            Text(Quota.paidPlanConfigured ? "Plan supérieur configuré." : "Aucun identifiant StoreKit. Aucun achat n’est proposé.")
-                .font(.subheadline)
-                .foregroundStyle(Palette.muted)
-            NoteCard(text: "Le code n’envoie pas la vidéo. Les modèles Apple, s’ils manquent, sont téléchargés par le système. Ce n’est pas un audit d’un iPhone réel.")
-            QuietButton(title: confirmWipe ? "Confirmer l’effacement" : "Effacer les données de cet iPhone") {
+            NoteCard(text: "La vidéo, la voix et la traduction restent sur cet iPhone. Un modèle Apple peut se télécharger la première fois.")
+            QuietButton(title: confirmWipe ? "Confirmer l’effacement" : "Effacer les vidéos de l’app") {
                 if confirmWipe { model.resetAll() } else { confirmWipe = true }
             }
         }
@@ -611,12 +607,11 @@ private struct ProfilesScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Rappels d’accord.")
-                .font(.largeTitle.weight(.semibold))
-            Text("Aucun extrait audio n’est stocké.")
+            ScreenTitle(text: "Accords enregistrés")
+            Text("Ce sont des noms, pas des extraits de voix.")
                 .foregroundStyle(Palette.muted)
             if model.profiles.isEmpty {
-                NoteCard(text: "Aucun profil.")
+                NoteCard(text: "Aucun accord enregistré.")
             }
             ForEach(model.profiles) { profile in
                 HStack {

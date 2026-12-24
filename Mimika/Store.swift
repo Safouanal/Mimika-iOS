@@ -83,7 +83,7 @@ final class AppModel {
 
     func acceptPrivacy() {
         seenIntro = true
-        screen = .packs
+        screen = .home
         save()
     }
 
@@ -123,7 +123,7 @@ final class AppModel {
                 byteCount: probe.byteCount,
                 width: probe.width,
                 height: probe.height,
-                segments: [Segment(id: UUID(), language: .fr, share: 100, forceSource: false, destination: .original, text: "")],
+                segments: [Segment(id: UUID(), language: .fr, share: 100, forceSource: false, destination: .language(.en), text: "")],
                 wantsAudioOnly: false,
                 consent: false,
                 profileLabel: ""
@@ -146,7 +146,7 @@ final class AppModel {
     func addSegment() {
         guard var draft else { return }
         let language = packs.first ?? .fr
-        draft.segments.append(Segment(id: UUID(), language: language, share: 0, forceSource: false, destination: .original, text: ""))
+        draft.segments.append(Segment(id: UUID(), language: language, share: 0, forceSource: false, destination: .language(.en), text: ""))
         let shares = PlanLogic.rebalance(draft.segments.map(\.share), index: draft.segments.count - 1, next: max(1, 100 / draft.segments.count))
         for offset in draft.segments.indices { draft.segments[offset].share = shares[offset] }
         self.draft = draft
@@ -174,14 +174,14 @@ final class AppModel {
         job = SavedJob(
             status: .running,
             steps: [
-                StepRecord(id: "probe", title: "Lecture du fichier", detail: "Durée, taille et pistes.", state: "pending"),
-                StepRecord(id: "audio", title: "Piste audio", detail: "Extraction locale pour la transcription.", state: "pending"),
-                StepRecord(id: "speech", title: "Transcription", detail: "SpeechAnalyzer sur l’appareil, si iOS 26 et le modèle sont là.", state: "pending"),
-                StepRecord(id: "split", title: "Langues du texte", detail: "À partir du texte, pas d’un modèle de doublage.", state: "pending"),
-                StepRecord(id: "translate", title: "Traduction", detail: "Traduction système, si la paire est installée.", state: "pending"),
-                StepRecord(id: "clone", title: "Clonage de la voix", detail: "PocketTTS sur l’iPhone, à partir de l’audio de la vidéo.", state: "pending"),
-                StepRecord(id: "mix", title: "Mixage", detail: "La voix clonée remplace presque l’audio d’origine.", state: "pending"),
-                StepRecord(id: "export", title: "Fichiers", detail: "Plan, sous-titres éventuels, vidéo d’origine.", state: "pending")
+                StepRecord(id: "probe", title: "Vidéo", detail: "Durée et taille.", state: "pending"),
+                StepRecord(id: "audio", title: "Son", detail: "Extraction du son.", state: "pending"),
+                StepRecord(id: "speech", title: "Transcription", detail: "Ce qui est dit, écrit sur l’appareil.", state: "pending"),
+                StepRecord(id: "split", title: "Langue", detail: "Langue repérée dans le texte.", state: "pending"),
+                StepRecord(id: "translate", title: "Traduction", detail: "Traduction vers la langue choisie.", state: "pending"),
+                StepRecord(id: "clone", title: "Voix", detail: "La voix de la vidéo, recréée sur l’iPhone.", state: "pending"),
+                StepRecord(id: "mix", title: "Montage", detail: "La voix d’origine est retirée.", state: "pending"),
+                StepRecord(id: "export", title: "Enregistrement", detail: "La vidéo doublée est enregistrée.", state: "pending")
             ],
             error: nil,
             transcript: nil,

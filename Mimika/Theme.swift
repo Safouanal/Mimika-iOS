@@ -32,6 +32,17 @@ struct Mark: View {
     }
 }
 
+struct ScreenTitle: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 32, weight: .bold))
+            .foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct PrimaryButton: View {
     var title: String
     var disabled = false

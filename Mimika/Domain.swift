@@ -167,8 +167,7 @@ enum PlanLogic {
     }
 
     static func uncalibratedEstimate(_ duration: Double) -> String {
-        let guess = Int((duration * 1.5).rounded())
-        return "Ordre de grandeur non calibré : environ \(formatDuration(Double(guess))). Ce n’est pas une mesure."
+        return "Vidéo de \(formatDuration(duration)). Le doublage peut prendre plus longtemps que la lecture."
     }
 
     static func formatDuration(_ seconds: Double) -> String {
