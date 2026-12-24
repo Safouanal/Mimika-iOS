@@ -36,19 +36,23 @@ enum SpeechEngine {
         var note: String
     }
 
-    static func transcribe(audioURL: URL, locale: Locale) async throws -> Outcome {
+    static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> Outcome {
+        await progress("Demande d’accès à la dictée…")
         try await authorize()
         if #available(iOS 26, *), SpeechTranscriber.isAvailable {
             do {
-                let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale)
+                await progress("Modèle de dictée longue, sur l’appareil…")
+                let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
                 return Outcome(text: text, note: "Transcription longue, modèle du système sur l’appareil.")
             } catch SpeechEngineError.empty {
                 throw SpeechEngineError.empty
             } catch {
-                // Le moteur long n’a pas abouti : la dictée par extraits prend le relais.
+                await progress("Le moteur long a échoué. Dictée par extraits…")
             }
+        } else {
+            await progress("Moteur long indisponible ici. Dictée par extraits…")
         }
-        return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale)
+        return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale, progress: progress)
     }
 
     private static func authorize() async throws {
@@ -70,8 +74,9 @@ enum SpeechEngine {
 
 @available(iOS 26, *)
 private enum Transcriber26 {
-    static func transcribe(audioURL: URL, locale: Locale) async throws -> String {
+    static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> String {
         guard SpeechTranscriber.isAvailable else { throw SpeechEngineError.unavailable }
+        await progress("Vérification de la langue du modèle…")
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechEngineError.localeUnsupported
         }
@@ -80,6 +85,7 @@ private enum Transcriber26 {
         case .installed:
             break
         case .supported:
+            await progress("Téléchargement du modèle de dictée Apple…")
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await request.downloadAndInstall()
             }
@@ -95,6 +101,7 @@ private enum Transcriber26 {
         }
 
         let audioFile = try AVAudioFile(forReading: audioURL)
+        await progress("Lecture de la piste…")
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let collected = collect(transcriber)
         do {
@@ -126,31 +133,28 @@ private enum Transcriber26 {
 }
 
 private enum FileTranscriber {
-    static func transcribe(audioURL: URL, preferred: Locale) async throws -> SpeechEngine.Outcome {
+    static func transcribe(audioURL: URL, preferred: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> SpeechEngine.Outcome {
         let locales = orderedLocales(preferred)
         var lastError: Error = SpeechEngineError.unavailable
-        for locale in locales {
-            guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else { continue }
-            do {
-                let text = try await chunks(audioURL: audioURL, locale: locale, onDevice: true)
-                if !text.isEmpty {
-                    return SpeechEngine.Outcome(text: text, note: "Dictée sur l’appareil (\(locale.identifier(.bcp47)), par extraits).")
+        for onDevice in [true, false] {
+            for locale in locales {
+                if onDevice {
+                    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else { continue }
                 }
-            } catch {
-                lastError = error
-            }
-        }
-        for locale in locales {
-            do {
-                let text = try await chunks(audioURL: audioURL, locale: locale, onDevice: false)
-                if !text.isEmpty {
-                    return SpeechEngine.Outcome(
-                        text: text,
-                        note: "Dictée Apple hors de l’app : le modèle local n’était pas disponible. Ce n’est pas un serveur Mimika."
-                    )
+                await progress(onDevice
+                    ? "Dictée sur l’appareil, \(locale.identifier(.bcp47))…"
+                    : "Dictée Apple, \(locale.identifier(.bcp47))…")
+                do {
+                    let text = try await chunks(audioURL: audioURL, locale: locale, onDevice: onDevice, progress: progress)
+                    if !text.isEmpty {
+                        let note = onDevice
+                            ? "Dictée sur l’appareil (\(locale.identifier(.bcp47)), par extraits)."
+                            : "Dictée Apple hors de l’app : le modèle local n’était pas disponible. Ce n’est pas un serveur Mimika."
+                        return SpeechEngine.Outcome(text: text, note: note)
+                    }
+                } catch {
+                    lastError = error
                 }
-            } catch {
-                lastError = error
             }
         }
         throw lastError
@@ -164,58 +168,55 @@ private enum FileTranscriber {
         }
     }
 
-    private static func chunks(audioURL: URL, locale: Locale, onDevice: Bool) async throws -> String {
-        let file = try AVAudioFile(forReading: audioURL)
-        let sampleRate = file.processingFormat.sampleRate
-        guard sampleRate > 0 else { throw SpeechEngineError.unavailable }
-        let chunk = AVAudioFramePosition(sampleRate * 40)
-        var position: AVAudioFramePosition = 0
+    private static func chunks(audioURL: URL, locale: Locale, onDevice: Bool, progress: @escaping @MainActor (String) -> Void) async throws -> String {
+        let asset = AVURLAsset(url: audioURL)
+        let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        guard duration.isFinite, duration > 0 else { throw SpeechEngineError.unavailable }
+        var start = 0.0
+        var index = 1
+        let count = max(1, Int(ceil(duration / 40)))
         var parts: [String] = []
-        while position < file.length {
-            let frames = AVAudioFrameCount(min(chunk, file.length - position))
-            let piece = try writeChunk(file: file, start: position, frames: frames)
+        while start < duration - 0.05 {
+            await progress("Extrait \(index)/\(count)…")
+            let length = min(40, duration - start)
+            let piece = try await exportSlice(asset: asset, start: start, seconds: length)
             let text = try await recognize(url: piece, locale: locale, onDevice: onDevice)
             if !text.isEmpty { parts.append(text) }
-            position += AVAudioFramePosition(frames)
+            start += length
+            index += 1
         }
         return parts.joined(separator: " ")
     }
 
-    private static func writeChunk(file: AVAudioFile, start: AVAudioFramePosition, frames: AVAudioFrameCount) throws -> URL {
-        let source = file.processingFormat
-        guard let dest = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: source, to: dest) else {
+    private static func exportSlice(asset: AVURLAsset, start: Double, seconds: Double) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-chunk-\(UUID().uuidString).m4a")
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw SpeechEngineError.unavailable
         }
-        file.framePosition = start
-        guard let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: frames) else {
-            throw SpeechEngineError.unavailable
-        }
-        try file.read(into: input, frameCount: frames)
-        let ratio = dest.sampleRate / source.sampleRate
-        let capacity = AVAudioFrameCount((Double(input.frameLength) * ratio).rounded(.up)) + 32
-        guard let output = AVAudioPCMBuffer(pcmFormat: dest, frameCapacity: max(capacity, 32)) else {
-            throw SpeechEngineError.unavailable
-        }
-        var consumed = false
-        var convertError: NSError?
-        converter.convert(to: output, error: &convertError) { _, status in
-            if consumed {
-                status.pointee = .noDataNow
-                return nil
-            }
-            consumed = true
-            status.pointee = .haveData
-            return input
-        }
-        if let convertError { throw convertError }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-chunk-\(UUID().uuidString).caf")
-        let writer = try AVAudioFile(forWriting: url, settings: dest.settings)
-        try writer.write(from: output)
+        session.timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 600),
+            duration: CMTime(seconds: max(0.2, seconds), preferredTimescale: 600)
+        )
+        try await session.export(to: url, as: .m4a)
         return url
     }
 
     private static func recognize(url: URL, locale: Locale, onDevice: Bool) async throws -> String {
+        try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask {
+                try await recognizeOnce(url: url, locale: locale, onDevice: onDevice)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 45_000_000_000)
+                throw SpeechEngineError.unavailable
+            }
+            let value = try await group.next() ?? ""
+            group.cancelAll()
+            return value
+        }
+    }
+
+    private static func recognizeOnce(url: URL, locale: Locale, onDevice: Bool) async throws -> String {
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
             throw SpeechEngineError.unavailable
         }
@@ -225,20 +226,25 @@ private enum FileTranscriber {
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = onDevice
-        return try await withCheckedThrowingContinuation { continuation in
-            let gate = SpeechGate()
-            gate.task = recognizer.recognitionTask(with: request) { result, error in
-                if let result {
-                    gate.latest = result.bestTranscription.formattedString
-                    if result.isFinal { gate.finish(.success(gate.latest), continuation) }
-                    return
-                }
-                if gate.latest.isEmpty {
-                    gate.finish(.failure(error ?? SpeechEngineError.empty), continuation)
-                } else {
-                    gate.finish(.success(gate.latest), continuation)
+        let gate = SpeechGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.arm(continuation)
+                gate.task = recognizer.recognitionTask(with: request) { result, error in
+                    if let result {
+                        gate.latest = result.bestTranscription.formattedString
+                        if result.isFinal { gate.finish(.success(gate.latest)) }
+                        return
+                    }
+                    if gate.latest.isEmpty {
+                        gate.finish(.failure(error ?? SpeechEngineError.empty))
+                    } else {
+                        gate.finish(.success(gate.latest))
+                    }
                 }
             }
+        } onCancel: {
+            gate.cancel()
         }
     }
 }
@@ -247,12 +253,22 @@ private final class SpeechGate: @unchecked Sendable {
     var latest = ""
     var task: SFSpeechRecognitionTask?
     private var resumed = false
+    private var continuation: CheckedContinuation<String, Error>?
 
-    func finish(_ result: Result<String, Error>, _ continuation: CheckedContinuation<String, Error>) {
+    func arm(_ continuation: CheckedContinuation<String, Error>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ result: Result<String, Error>) {
         guard !resumed else { return }
         resumed = true
         task?.cancel()
-        continuation.resume(with: result)
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+
+    func cancel() {
+        finish(.failure(CancellationError()))
     }
 }
 

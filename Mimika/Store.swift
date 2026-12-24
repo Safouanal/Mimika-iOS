@@ -288,7 +288,11 @@ final class AppModel {
             let locale = Locale(identifier: (packs.contains(.fr) ? LangCode.fr : packs.first ?? .fr).localeIdentifier)
             var transcript = ""
             do {
-                let spoken = try await SpeechEngine.transcribe(audioURL: audio, locale: locale)
+                let spoken = try await SpeechEngine.transcribe(audioURL: audio, locale: locale) { note in
+                    guard var job = self.job, let index = job.steps.firstIndex(where: { $0.id == "speech" }) else { return }
+                    job.steps[index].detail = note
+                    self.job = job
+                }
                 transcript = spoken.text
                 job.transcript = transcript
                 try set(&job, "speech", "done")
