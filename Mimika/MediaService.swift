@@ -7,6 +7,7 @@ enum MediaError: LocalizedError {
     case noAudio
     case exportFailed
     case tooLarge
+    case message(String)
 
     var errorDescription: String? {
         switch self {
@@ -15,6 +16,7 @@ enum MediaError: LocalizedError {
         case .noAudio: "Aucune piste audio n’a été trouvée."
         case .exportFailed: "L’extraction audio a échoué."
         case .tooLarge: "Le fichier dépasse 2 Go. Choisissez un extrait plus court."
+        case .message(let text): text
         }
     }
 }
@@ -102,18 +104,25 @@ enum MediaService {
             }
         }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
-        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw MediaError.exportFailed
+        let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
+        var lastError = "L’export de la vidéo doublée a échoué."
+        for preset in presets {
+            guard let session = AVAssetExportSession(asset: composition, presetName: preset) else { continue }
+            let tracks = composition.tracks(withMediaType: .audio)
+            if let original = tracks.first, tracks.count > 1 {
+                let parameters = AVMutableAudioMixInputParameters(track: original)
+                parameters.setVolume(0.15, at: .zero)
+                let mix = AVMutableAudioMix()
+                mix.inputParameters = [parameters]
+                session.audioMix = mix
+            }
+            do {
+                try await session.export(to: output, as: .mp4)
+                return output
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
-        let tracks = composition.tracks(withMediaType: .audio)
-        if let original = tracks.first, tracks.count > 1 {
-            let parameters = AVMutableAudioMixInputParameters(track: original)
-            parameters.setVolume(0.15, at: .zero)
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = [parameters]
-            session.audioMix = mix
-        }
-        try await session.export(to: output, as: .mp4)
-        return output
+        throw MediaError.message(lastError)
     }
 }

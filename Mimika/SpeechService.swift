@@ -332,7 +332,11 @@ private actor LocalTranscriber {
 
     private func ready() async throws -> AsrManager {
         if let manager { return manager }
+        #if targetEnvironment(simulator)
+        let models = try await AsrModels.downloadAndLoad(version: .v3, encoderComputeUnits: .cpuAndGPU)
+        #else
         let models = try await AsrModels.downloadAndLoad(version: .v3)
+        #endif
         let created = AsrManager()
         try await created.loadModels(models)
         manager = created

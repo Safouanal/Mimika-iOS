@@ -71,7 +71,16 @@ actor CloneEngine {
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
         if let existing = managers[language] { return existing }
+        #if targetEnvironment(simulator)
+        let created = PocketTtsManager(
+            language: language,
+            precision: .int8,
+            placement: .gpu,
+            computeUnits: .avoidNeuralEngine
+        )
+        #else
         let created = PocketTtsManager(language: language, precision: .int8)
+        #endif
         try await created.initialize()
         managers[language] = created
         return created
