@@ -30,12 +30,17 @@ struct RootView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .top)
+                .foregroundStyle(Palette.ink)
             }
             .background(Palette.paper)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Palette.paper, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if model.screen != .welcome && model.screen != .home {
@@ -54,6 +59,7 @@ struct RootView: View {
             }
         }
         .tint(Palette.violet)
+        .preferredColorScheme(.light)
         .translationTask(model.translationConfig) { session in
             await model.consume(session: session)
         }
@@ -385,34 +391,37 @@ private struct ProcessingScreen: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(title)
-                .font(.largeTitle.weight(.semibold))
+                .font(.system(size: 32, weight: .bold))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Quitter l’app met la préparation en pause. Elle ne continue pas en tâche de fond.")
-                .font(.subheadline)
+                .font(.body)
                 .foregroundStyle(Palette.muted)
-            if !model.journal.isEmpty {
-                Text(model.journal.joined(separator: "\n"))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(Palette.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14))
-            }
+                .fixedSize(horizontal: false, vertical: true)
             if let job = model.job {
                 ForEach(job.steps) { step in
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
                         Text(mark(step.state))
-                            .font(.headline)
-                            .frame(width: 28)
-                        VStack(alignment: .leading) {
-                            Text(step.title).font(.headline)
-                            Text(step.detail).font(.caption).foregroundStyle(Palette.muted)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(markColor(step.state))
+                            .frame(width: 78, height: 28)
+                            .background(markColor(step.state).opacity(0.16), in: Capsule())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(step.title)
+                                .font(.headline)
+                                .foregroundStyle(Palette.ink)
+                            Text(step.detail)
+                                .font(.subheadline)
+                                .foregroundStyle(Palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(16)
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Palette.line, lineWidth: 1))
                 }
                 if let error = job.error {
                     NoteCard(text: error, tone: Palette.coral)
@@ -422,19 +431,31 @@ private struct ProcessingScreen: View {
                     QuietButton(title: "Annuler") { model.cancel() }
                 }
                 if job.status == .ready {
-                    PrimaryButton(title: "Voir le plan") { model.screen = .result }
+                    PrimaryButton(title: "Voir le résultat") { model.screen = .result }
                 }
                 if job.status == .cancelled {
                     QuietButton(title: "Revenir à l’accord") { model.screen = .confirm }
                 }
-                QuietButton(title: "Me prévenir") { model.requestNotification() }
+            }
+            if !model.journal.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Journal")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(model.journal.suffix(6).joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(14)
+                .background(Palette.ink, in: RoundedRectangle(cornerRadius: 16))
             }
         }
     }
 
     private var title: String {
         switch model.job?.status {
-        case .ready: "Le plan est enregistré."
+        case .ready: "C’est prêt."
         case .failed: "Étape à reprendre."
         case .cancelled: "Préparation annulée."
         case .paused: "En pause."
@@ -444,10 +465,19 @@ private struct ProcessingScreen: View {
 
     private func mark(_ state: String) -> String {
         switch state {
-        case "done": "OK"
-        case "skipped": "—"
-        case "active": "…"
-        default: "·"
+        case "done": "Fait"
+        case "skipped": "Passé"
+        case "active": "En cours"
+        default: "Attente"
+        }
+    }
+
+    private func markColor(_ state: String) -> Color {
+        switch state {
+        case "done": Color(red: 0.12, green: 0.45, blue: 0.32)
+        case "skipped": Palette.muted
+        case "active": Palette.violet
+        default: Palette.muted
         }
     }
 }
@@ -457,41 +487,50 @@ private struct ResultScreen: View {
     @State private var saveMessage = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(model.job?.producedVoice == true ? "La voix clonée est dans la vidéo." : "C’est noté. Pas encore doublé.")
-                .font(.largeTitle.weight(.semibold))
+        VStack(alignment: .leading, spacing: 16) {
+            Text(model.job?.producedVoice == true ? "Vidéo doublée prête." : "Pas encore doublé.")
+                .font(.system(size: 32, weight: .bold))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
             Text(model.job?.producedVoice == true
-                 ? "PocketTTS a tourné sur cet iPhone, à partir de l’audio de la vidéo. Ce n’est pas une voix du système. La ressemblance n’est pas garantie, et le calage suit le texte, pas l’image."
-                 : "La voix clonée n’a pas été créée. La vidéo exportée est l’original, pas un doublage.")
+                 ? "Seule la voix clonée est dans le fichier. L’audio d’origine a été retiré."
+                 : "La voix clonée n’a pas été créée. La vidéo exportée est l’original.")
+                .font(.body)
                 .foregroundStyle(Palette.muted)
-            if let url = model.videoURL {
+                .fixedSize(horizontal: false, vertical: true)
+            if let url = playbackURL {
                 VideoPlayer(player: AVPlayer(url: url))
-                    .frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-            }
-            if let plan = model.job?.exportPlan {
-                ShareLink(item: URL(fileURLWithPath: plan)) { Text("Partager le plan") }
-                    .frame(minHeight: 44)
+                    .frame(height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
             }
             if let video = model.job?.exportVideo {
                 ShareLink(item: URL(fileURLWithPath: video)) {
                     Text(model.job?.producedVoice == true ? "Partager la vidéo doublée" : "Partager la vidéo d’origine")
+                        .font(.headline)
+                        .foregroundStyle(Palette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 48)
                 }
-                    .frame(minHeight: 44)
-                QuietButton(title: "Enregistrer l’original dans Photos") {
-                    saveOriginal(URL(fileURLWithPath: video))
+                QuietButton(title: "Enregistrer dans Photos") {
+                    saveVideo(URL(fileURLWithPath: video), dubbed: model.job?.producedVoice == true)
                 }
             }
             if let subs = model.job?.exportSubtitles {
-                ShareLink(item: URL(fileURLWithPath: subs)) { Text("Partager les sous-titres") }
+                ShareLink(item: URL(fileURLWithPath: subs)) { Text("Partager les sous-titres").foregroundStyle(Palette.ink) }
                     .frame(minHeight: 44)
             }
             if !saveMessage.isEmpty { NoteCard(text: saveMessage) }
-            QuietButton(title: "Comparer") { model.screen = .compare }
+            QuietButton(title: "Comparer avec l’original") { model.screen = .compare }
         }
     }
 
-    private func saveOriginal(_ url: URL) {
+    private var playbackURL: URL? {
+        if model.job?.producedVoice == true, let path = model.job?.exportVideo {
+            return URL(fileURLWithPath: path)
+        }
+        return model.videoURL
+    }
+
+    private func saveVideo(_ url: URL, dubbed: Bool) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized else {
                 Task { @MainActor in saveMessage = "L’enregistrement dans Photos a été refusé." }
@@ -501,7 +540,7 @@ private struct ResultScreen: View {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             } completionHandler: { success, _ in
                 Task { @MainActor in
-                    saveMessage = success ? "Vidéo d’origine enregistrée dans Photos. Ce n’est pas un doublage." : "L’enregistrement a échoué."
+                    saveMessage = success ? (dubbed ? "Vidéo doublée enregistrée dans Photos." : "Vidéo enregistrée dans Photos.") : "L’enregistrement a échoué."
                 }
             }
         }

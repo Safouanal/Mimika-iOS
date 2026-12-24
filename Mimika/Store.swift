@@ -425,7 +425,7 @@ final class AppModel {
                     dubbed = try await MediaService.mix(video: videoURL, clips: clips)
                     job.producedVoice = true
                     try set(&job, "mix", "done")
-                    job.steps[6].detail = "Audio d’origine baissé. La voix clonée est posée à la suite des phrases."
+                    job.steps[6].detail = "Voix d’origine coupée. On n’entend que la voix clonée."
                 } catch {
                     note("Clonage : \(error.localizedDescription)")
                     try set(&job, "clone", "skipped")

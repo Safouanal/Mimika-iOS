@@ -41,7 +41,8 @@ struct PrimaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 52)
         }
         .buttonStyle(.borderedProminent)
         .tint(Palette.ink)
@@ -73,7 +74,7 @@ struct NoteCard: View {
             .font(.subheadline)
             .foregroundStyle(Palette.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(tone.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+            .padding(14)
+            .background(tone.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
     }
 }
