@@ -18,7 +18,7 @@ Ce projet a été écrit sans Xcode. Il n’a pas été compilé, signé, ni lan
 - Transcription via `SpeechAnalyzer` / `SpeechTranscriber` (iOS 26, sur l’appareil) si le modèle système s’installe. Sinon l’étape est ignorée et les langues se saisissent à la main.
 - Découpage du texte avec `NLLanguageRecognizer`. Les parts suivent la longueur du texte, pas un calage mesuré sur l’image.
 - Traduction par le framework Translation d’Apple (iOS 18) quand la paire est proposée par le système.
-- Clonage vocal : **non exécuté**. iOS n’a pas d’API publique pour cloner la voix d’une vidéo. Aucune voix générique, aucun service distant.
+- Clonage vocal : PocketTTS (paquet FluidAudio, Apache 2.0) téléchargé sur l’iPhone, voix prise dans l’audio de la vidéo, texte traduit prononcé dans la langue de destination. Pas de voix système à la place. La ressemblance n’a pas été mesurée ici.
 - Export : plan JSON, sous-titres WebVTT si un texte existe, copie de la vidéo d’origine. Ce fichier n’est pas un doublage.
 - Quota gratuit provisoire : 10 minutes de vidéo source par jour (`Quota.freeDailySourceSeconds`). Rien n’est décompté tant qu’aucune voix n’est produite. StoreKit n’a pas d’identifiant produit : aucun achat n’est proposé, et pas au moment de l’accord, de l’effacement ou du traitement.
 - La préparation s’arrête si l’app passe en arrière-plan. L’état est dans Application Support. Pas de mode audio de fond.

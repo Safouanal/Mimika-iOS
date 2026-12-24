@@ -76,4 +76,44 @@ enum MediaService {
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage
     }
+
+    static func mix(video: URL, clips: [(start: Double, audio: URL)]) async throws -> URL {
+        let asset = AVURLAsset(url: video)
+        let composition = AVMutableComposition()
+        let duration = try await asset.load(.duration)
+        guard let videoSource = try await asset.loadTracks(withMediaType: .video).first,
+              let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw MediaError.exportFailed
+        }
+        try videoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: videoSource, at: .zero)
+        videoTrack.preferredTransform = try await videoSource.load(.preferredTransform)
+
+        if let audioSource = try await asset.loadTracks(withMediaType: .audio).first,
+           let original = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            try original.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: audioSource, at: .zero)
+        }
+        if let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            for clip in clips {
+                let speech = AVURLAsset(url: clip.audio)
+                guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else { continue }
+                let speechDuration = try await speech.load(.duration)
+                let at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
+                try? voice.insertTimeRange(CMTimeRange(start: .zero, duration: speechDuration), of: speechTrack, at: at)
+            }
+        }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw MediaError.exportFailed
+        }
+        let tracks = composition.tracks(withMediaType: .audio)
+        if let original = tracks.first, tracks.count > 1 {
+            let parameters = AVMutableAudioMixInputParameters(track: original)
+            parameters.setVolume(0.15, at: .zero)
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = [parameters]
+            session.audioMix = mix
+        }
+        try await session.export(to: output, as: .mp4)
+        return output
+    }
 }

@@ -18,13 +18,4 @@ final class PlanLogicTests: XCTestCase {
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
         XCTAssertEqual(PlanLogic.remaining(usage: usage, now: tomorrow), 10 * 60, accuracy: 0.1)
     }
-
-    func testVoiceCloneDoesNotReturnAudio() async {
-        do {
-            _ = try await VoiceCloneEngine.render(fromAudio: URL(fileURLWithPath: "/tmp/none.m4a"))
-            XCTFail("Une piste ne doit pas être créée")
-        } catch {
-            XCTAssertTrue(error is VoiceCloneEngine.Unavailable)
-        }
-    }
 }

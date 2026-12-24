@@ -188,16 +188,3 @@ enum PlanLogic {
         return formatter.string(fromByteCount: bytes)
     }
 }
-
-enum VoiceCloneEngine {
-    struct Unavailable: LocalizedError {
-        var errorDescription: String? {
-            "Aucun clonage. iOS ne fournit pas d’API pour recréer la voix d’une personne à partir d’une vidéo. Une voix du système ne serait pas cette personne, donc elle n’est pas utilisée."
-        }
-    }
-
-    static func render(fromAudio: URL) async throws -> URL {
-        _ = fromAudio
-        throw Unavailable()
-    }
-}

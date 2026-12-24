@@ -176,8 +176,8 @@ final class AppModel {
                 StepRecord(id: "speech", title: "Transcription", detail: "SpeechAnalyzer sur l’appareil, si iOS 26 et le modèle sont là.", state: "pending"),
                 StepRecord(id: "split", title: "Langues du texte", detail: "À partir du texte, pas d’un modèle de doublage.", state: "pending"),
                 StepRecord(id: "translate", title: "Traduction", detail: "Traduction système, si la paire est installée.", state: "pending"),
-                StepRecord(id: "clone", title: "Clonage de la voix", detail: "Non disponible : aucune API publique.", state: "pending"),
-                StepRecord(id: "mix", title: "Mixage", detail: "Pas de nouvelle piste vocale à mixer.", state: "pending"),
+                StepRecord(id: "clone", title: "Clonage de la voix", detail: "PocketTTS sur l’iPhone, à partir de l’audio de la vidéo.", state: "pending"),
+                StepRecord(id: "mix", title: "Mixage", detail: "La voix clonée remplace presque l’audio d’origine.", state: "pending"),
                 StepRecord(id: "export", title: "Fichiers", detail: "Plan, sous-titres éventuels, vidéo d’origine.", state: "pending")
             ],
             error: nil,
@@ -331,20 +331,50 @@ final class AppModel {
             self.draft = draft
 
             try set(&job, "clone", "active")
-            do {
-                _ = try await VoiceCloneEngine.render(fromAudio: audio)
-                try set(&job, "clone", "done")
-            } catch {
+            job.steps[5].detail = "Premier passage : téléchargement du modèle PocketTTS sur cet iPhone. La vidéo reste ici."
+            self.job = job
+            var dubbed: URL?
+            let translated = job.steps.first { $0.id == "translate" }?.state == "done"
+            var cursor = 0.0
+            let lines: [(start: Double, text: String, language: LangCode)] = draft.segments.compactMap { segment in
+                let start = cursor
+                cursor += draft.duration * Double(segment.share) / 100
+                guard translated, case .language(let code) = segment.effectiveDestination(), !segment.text.isEmpty else { return nil }
+                return (start, segment.text, code)
+            }
+            if lines.isEmpty {
                 try set(&job, "clone", "skipped")
-                job.steps[5].detail = error.localizedDescription
-                job.producedVoice = false
+                job.steps[5].detail = translated
+                    ? "Aucun passage avec une destination de langue."
+                    : "Pas de texte traduit à prononcer. La voix n’est pas inventée."
+                try set(&job, "mix", "skipped")
+                job.steps[6].detail = "Aucun mixage : pas de piste clonée."
+            } else {
+                do {
+                    let reference = try await CloneEngine.shared.referenceClip(from: audio)
+                    var clips: [(start: Double, audio: URL)] = []
+                    for line in lines {
+                        let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language)
+                        clips.append((line.start, wav))
+                    }
+                    try set(&job, "clone", "done")
+                    job.steps[5].detail = "Voix clonée sur l’appareil avec PocketTTS. La ressemblance n’est pas mesurée."
+                    try set(&job, "mix", "active")
+                    dubbed = try await MediaService.mix(video: videoURL, clips: clips)
+                    job.producedVoice = true
+                    try set(&job, "mix", "done")
+                    job.steps[6].detail = "Audio d’origine baissé. La voix clonée est posée sur les parts du texte, pas calée sur l’image."
+                } catch {
+                    try set(&job, "clone", "skipped")
+                    job.steps[5].detail = error.localizedDescription
+                    try set(&job, "mix", "skipped")
+                    job.steps[6].detail = "Mixage annulé : la voix clonée n’a pas été produite."
+                    job.producedVoice = false
+                }
             }
 
-            try set(&job, "mix", "skipped")
-            job.steps[6].detail = "Aucun mixage : la voix clonée n’existe pas, l’audio d’origine n’est pas remplacé."
-
             try set(&job, "export", "active")
-            let exports = try writeExports(draft: draft, transcript: job.transcript, video: videoURL)
+            let exports = try writeExports(draft: draft, transcript: job.transcript, video: videoURL, dubbed: dubbed)
             job.exportVideo = exports.video?.path
             job.exportPlan = exports.plan.path
             job.exportSubtitles = exports.subtitles?.path
@@ -353,7 +383,7 @@ final class AppModel {
             job.status = .ready
             self.job = job
             self.draft = draft
-            statusLine = "Plan enregistré. Aucune piste doublée."
+            statusLine = job.producedVoice ? "Vidéo avec la voix clonée enregistrée." : "Plan enregistré. Aucune piste clonée."
             save()
             notifyIfNeeded()
         } catch is CancellationError {
@@ -463,7 +493,7 @@ final class AppModel {
         continuation?.resume(throwing: error)
     }
 
-    private func writeExports(draft: Draft, transcript: String?, video: URL) throws -> (video: URL?, plan: URL, subtitles: URL?) {
+    private func writeExports(draft: Draft, transcript: String?, video: URL, dubbed: URL?) throws -> (video: URL?, plan: URL, subtitles: URL?) {
         let folder = storeURL.deletingLastPathComponent().appendingPathComponent("exports", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -506,7 +536,14 @@ final class AppModel {
             subtitles = vtt
         }
         var copied: URL?
-        if !draft.wantsAudioOnly {
+        if let dubbed {
+            let copy = folder.appendingPathComponent("Mimika-doublage-\(stamp).mp4")
+            if FileManager.default.fileExists(atPath: copy.path) {
+                try FileManager.default.removeItem(at: copy)
+            }
+            try FileManager.default.copyItem(at: dubbed, to: copy)
+            copied = copy
+        } else if !draft.wantsAudioOnly {
             let copy = folder.appendingPathComponent("Mimika-original-\(stamp).mp4")
             if FileManager.default.fileExists(atPath: copy.path) {
                 try FileManager.default.removeItem(at: copy)

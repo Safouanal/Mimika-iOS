@@ -446,9 +446,11 @@ private struct ResultScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("C’est noté. Pas encore doublé.")
+            Text(model.job?.producedVoice == true ? "La voix clonée est dans la vidéo." : "C’est noté. Pas encore doublé.")
                 .font(.largeTitle.weight(.semibold))
-            Text("La voix clonée n’a pas été créée. La vidéo exportée est l’original, pas un doublage.")
+            Text(model.job?.producedVoice == true
+                 ? "PocketTTS a tourné sur cet iPhone, à partir de l’audio de la vidéo. Ce n’est pas une voix du système. La ressemblance n’est pas garantie, et le calage suit le texte, pas l’image."
+                 : "La voix clonée n’a pas été créée. La vidéo exportée est l’original, pas un doublage.")
                 .foregroundStyle(Palette.muted)
             if let url = model.videoURL {
                 VideoPlayer(player: AVPlayer(url: url))
@@ -460,7 +462,9 @@ private struct ResultScreen: View {
                     .frame(minHeight: 44)
             }
             if let video = model.job?.exportVideo {
-                ShareLink(item: URL(fileURLWithPath: video)) { Text("Partager la vidéo d’origine") }
+                ShareLink(item: URL(fileURLWithPath: video)) {
+                    Text(model.job?.producedVoice == true ? "Partager la vidéo doublée" : "Partager la vidéo d’origine")
+                }
                     .frame(minHeight: 44)
                 QuietButton(title: "Enregistrer l’original dans Photos") {
                     saveOriginal(URL(fileURLWithPath: video))
@@ -506,7 +510,13 @@ private struct CompareScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             Text("Résultat").font(.headline)
-            NoteCard(text: "Pas de piste doublée. Comparer redeviendra utile quand un vrai rendu existera.", tone: Palette.coral)
+            if model.job?.producedVoice == true, let path = model.job?.exportVideo {
+                VideoPlayer(player: AVPlayer(url: URL(fileURLWithPath: path)))
+                    .frame(height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+            } else {
+                NoteCard(text: "Pas de piste clonée pour cette préparation.", tone: Palette.coral)
+            }
         }
     }
 }
