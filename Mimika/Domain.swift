@@ -128,6 +128,12 @@ struct Segment: Identifiable, Codable, Equatable {
     }
 }
 
+struct SpeechTurn: Codable, Equatable, Sendable {
+    var speaker: String
+    var start: Double
+    var end: Double
+}
+
 struct Draft: Codable, Equatable {
     var fileName: String
     var duration: Double
@@ -135,9 +141,66 @@ struct Draft: Codable, Equatable {
     var width: Int
     var height: Int
     var segments: [Segment]
+    var turns: [SpeechTurn]
     var wantsAudioOnly: Bool
     var consent: Bool
     var profileLabel: String
+
+    init(
+        fileName: String,
+        duration: Double,
+        byteCount: Int64,
+        width: Int,
+        height: Int,
+        segments: [Segment],
+        turns: [SpeechTurn] = [],
+        wantsAudioOnly: Bool,
+        consent: Bool,
+        profileLabel: String
+    ) {
+        self.fileName = fileName
+        self.duration = duration
+        self.byteCount = byteCount
+        self.width = width
+        self.height = height
+        self.segments = segments
+        self.turns = turns
+        self.wantsAudioOnly = wantsAudioOnly
+        self.consent = consent
+        self.profileLabel = profileLabel
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        fileName = try container.decode(String.self, forKey: .fileName)
+        duration = try container.decode(Double.self, forKey: .duration)
+        byteCount = try container.decode(Int64.self, forKey: .byteCount)
+        width = try container.decode(Int.self, forKey: .width)
+        height = try container.decode(Int.self, forKey: .height)
+        segments = try container.decode([Segment].self, forKey: .segments)
+        turns = try container.decodeIfPresent([SpeechTurn].self, forKey: .turns) ?? []
+        wantsAudioOnly = try container.decode(Bool.self, forKey: .wantsAudioOnly)
+        consent = try container.decode(Bool.self, forKey: .consent)
+        profileLabel = try container.decode(String.self, forKey: .profileLabel)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileName, duration, byteCount, width, height, segments, turns, wantsAudioOnly, consent, profileLabel
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(fileName, forKey: .fileName)
+        try container.encode(duration, forKey: .duration)
+        try container.encode(byteCount, forKey: .byteCount)
+        try container.encode(width, forKey: .width)
+        try container.encode(height, forKey: .height)
+        try container.encode(segments, forKey: .segments)
+        try container.encode(turns, forKey: .turns)
+        try container.encode(wantsAudioOnly, forKey: .wantsAudioOnly)
+        try container.encode(consent, forKey: .consent)
+        try container.encode(profileLabel, forKey: .profileLabel)
+    }
 }
 
 enum Quota {

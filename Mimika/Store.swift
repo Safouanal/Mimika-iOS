@@ -58,6 +58,11 @@ final class AppModel {
     var pendingTexts: [String] = []
     var pendingResults: [String] = []
     var translationError: String?
+    var downloadingLanguage: LangCode?
+    var readyLanguages: Set<LangCode> = []
+    var analyzing = false
+    private var warmStarted = false
+    private var inspectTask: Task<Void, Never>?
     private var translationContinuation: CheckedContinuation<Void, Error>?
     private var translationTimeout: Task<Void, Never>?
     private var activeTask: Task<Void, Never>?
@@ -72,6 +77,7 @@ final class AppModel {
         L10n.language = appLanguage
         load()
         freeBytes = MediaService.availableVolumeBytes(at: base)
+        if seenIntro { warmRecognition() }
     }
 
     func openSettings() {
@@ -93,6 +99,16 @@ final class AppModel {
         seenIntro = true
         screen = .home
         save()
+        warmRecognition()
+    }
+
+    func warmRecognition() {
+        guard !warmStarted else { return }
+        warmStarted = true
+        Task {
+            await SpeakerSplit.prepareModels()
+            await SpeechEngine.warm()
+        }
     }
 
     func include(_ code: LangCode) {
@@ -125,23 +141,139 @@ final class AppModel {
             videoURL = dest
             audioURL = nil
             job = nil
+            analyzing = true
             draft = Draft(
                 fileName: source.lastPathComponent,
                 duration: probe.duration,
                 byteCount: probe.byteCount,
                 width: probe.width,
                 height: probe.height,
-                segments: [Segment(id: UUID(), language: .fr, share: 100, forceSource: false, destination: .language(.en), text: "")],
+                segments: [],
                 wantsAudioOnly: false,
                 consent: false,
                 profileLabel: ""
             )
-            statusLine = ""
+            statusLine = text("inspect.people")
             screen = .languages
             save()
+            let video = dest
+            inspectTask?.cancel()
+            inspectTask = Task { await self.inspect(video: video) }
         } catch {
+            analyzing = false
             statusLine = error.localizedDescription
         }
+    }
+
+    func retryInspect() {
+        guard let videoURL else { return }
+        analyzing = true
+        statusLine = text("inspect.people")
+        inspectTask?.cancel()
+        inspectTask = Task { await self.inspect(video: videoURL) }
+    }
+
+    func cancelInspect() {
+        inspectTask?.cancel()
+        analyzing = false
+    }
+
+    private func inspect(video: URL) async {
+        let pulse = Task { @MainActor in
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                if Task.isCancelled { return }
+                ticks += 1
+                self.statusLine = self.text("inspect.wait", ticks)
+            }
+        }
+        defer {
+            pulse.cancel()
+            analyzing = false
+        }
+        do {
+            try Task.checkCancellation()
+            let audio = video.deletingPathExtension().appendingPathExtension("m4a")
+            try await MediaService.extractAudio(from: video, to: audio)
+            audioURL = audio
+            statusLine = text("inspect.people")
+            let found = try await SpeakerSplit.separate(url: audio)
+            try Task.checkCancellation()
+            let people = Array(Set(found.map(\.speaker))).sorted()
+            statusLine = text(people.count > 1 ? "inspect.excerpt" : "inspect.one")
+            var cards: [Segment] = []
+            for speaker in people {
+                let owned = found.filter { $0.speaker == speaker }.sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+                guard let sample = owned.first else { continue }
+                let clipEnd = min(sample.end, sample.start + 7)
+                var excerpt = ""
+                if let slice = try? await MediaService.slice(audio: audio, start: sample.start, end: clipEnd) {
+                    excerpt = ((try? await SpeechEngine.transcribeSlice(audioURL: slice)) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                let language = LanguageSplit.code(of: excerpt) ?? .fr
+                let share = max(1, Int(owned.reduce(0) { $0 + ($1.end - $1.start) } * 100))
+                cards.append(Segment(
+                    id: UUID(),
+                    language: language,
+                    share: share,
+                    forceSource: false,
+                    destination: Self.dubDestination(source: language, previous: cards),
+                    text: String(excerpt.prefix(160)),
+                    speaker: speaker,
+                    start: owned.map(\.start).min() ?? sample.start,
+                    end: owned.map(\.end).max() ?? sample.end
+                ))
+            }
+            let shares = PlanLogic.rescale(cards.map(\.share))
+            for index in cards.indices { cards[index].share = shares.indices.contains(index) ? shares[index] : 0 }
+            guard var draft else { return }
+            draft.turns = found.map { SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+            draft.segments = cards
+            self.draft = draft
+            statusLine = cards.isEmpty ? text("inspect.fail") : text("inspect.found", Set(cards.map(\.speaker)).count)
+            save()
+            await refreshLanguages()
+        } catch is CancellationError {
+            statusLine = ""
+        } catch {
+            statusLine = text("inspect.failDetail", error.localizedDescription)
+        }
+    }
+
+    func refreshLanguages() async {
+        let availability = LanguageAvailability()
+        var ready = Set<LangCode>()
+        for code in LangCode.allCases {
+            let status = await availability.status(
+                from: Locale.Language(identifier: "fr"),
+                to: Locale.Language(identifier: code.rawValue)
+            )
+            if status == .installed { ready.insert(code) }
+            let back = await availability.status(
+                from: Locale.Language(identifier: code.rawValue),
+                to: Locale.Language(identifier: "fr")
+            )
+            if back == .installed { ready.insert(code) }
+        }
+        readyLanguages = ready
+    }
+
+    func downloadLanguage(_ code: LangCode, from source: LangCode) {
+        include(source)
+        include(code)
+        downloadingLanguage = code
+        statusLine = text("lang.downloading", code.displayName(in: appLanguage))
+        guard #available(iOS 18, *) else { return }
+        var config = TranslationSession.Configuration(
+            source: Locale.Language(identifier: source.rawValue),
+            target: Locale.Language(identifier: code.rawValue)
+        )
+        if translationConfig?.source == config.source && translationConfig?.target == config.target {
+            config.invalidate()
+        }
+        translationConfig = config
     }
 
     func updateShare(_ id: UUID, to value: Int) {
@@ -270,6 +402,19 @@ final class AppModel {
     }
 
     func consume(session: TranslationSession) async {
+        if downloadingLanguage != nil && translationContinuation == nil {
+            let code = downloadingLanguage
+            do {
+                try await session.prepareTranslation()
+                if let code { readyLanguages.insert(code) }
+                downloadingLanguage = nil
+                statusLine = code.map { text("lang.ready", $0.displayName(in: appLanguage)) } ?? ""
+            } catch {
+                downloadingLanguage = nil
+                statusLine = error.localizedDescription
+            }
+            return
+        }
         translationTimeout?.cancel()
         let continuation = translationContinuation
         translationContinuation = nil
@@ -342,7 +487,12 @@ final class AppModel {
             var timed = false
             do {
                 detail(&job, "voices", text("job.voicesWait"))
-                let found = try await SpeakerSplit.turns(from: audio)
+                let found: [SpeakerSplit.Turn]
+                if !draft.turns.isEmpty {
+                    found = draft.turns.map { SpeakerSplit.Turn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+                } else {
+                    found = try await SpeakerSplit.separate(url: audio)
+                }
                 let speakerCount = Set(found.map(\.speaker)).count
                 if found.isEmpty {
                     detail(&job, "voices", text("job.voicesNone"))
@@ -854,13 +1004,17 @@ final class AppModel {
         for (turn, raw) in zip(turns, texts) {
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { continue }
-            let source = LanguageSplit.code(of: cleaned) ?? fallback
+            let source = previous.first { $0.speaker == turn.speaker }?.language
+                ?? LanguageSplit.code(of: cleaned)
+                ?? fallback
+            let destination = previous.first { $0.speaker == turn.speaker }?.destination
+                ?? dubDestination(source: source, previous: previous)
             items.append(Segment(
                 id: UUID(),
                 language: source,
                 share: max(1, Int((turn.end - turn.start) * 100)),
                 forceSource: false,
-                destination: dubDestination(source: source, previous: previous),
+                destination: destination,
                 text: cleaned,
                 speaker: turn.speaker,
                 start: turn.start,

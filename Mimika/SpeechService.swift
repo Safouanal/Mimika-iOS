@@ -67,6 +67,10 @@ enum SpeechEngine {
         #endif
     }
 
+    static func warm() async {
+        try? await LocalTranscriber.shared.prepare()
+    }
+
     static func transcribeSlice(audioURL: URL) async throws -> String {
         try await LocalTranscriber.shared.transcribe(url: audioURL) { _ in }
     }
@@ -316,6 +320,10 @@ private actor LocalTranscriber {
     static let shared = LocalTranscriber()
     private var manager: AsrManager?
 
+    func prepare() async {
+        _ = try? await ready()
+    }
+
     func transcribe(url: URL, progress: @escaping @MainActor (String) -> Void) async throws -> String {
         await progress(L10n.t("speech.localFirst"))
         let engine = try await ready()
@@ -329,11 +337,7 @@ private actor LocalTranscriber {
 
     private func ready() async throws -> AsrManager {
         if let manager { return manager }
-        #if targetEnvironment(simulator)
         let models = try await AsrModels.downloadAndLoad(version: .v3, encoderComputeUnits: .cpuAndGPU)
-        #else
-        let models = try await AsrModels.downloadAndLoad(version: .v3)
-        #endif
         let created = AsrManager()
         try await created.loadModels(models)
         manager = created

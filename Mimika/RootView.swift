@@ -77,7 +77,9 @@ struct RootView: View {
         case .privacy: model.screen = .welcome
         case .importMedia: model.screen = .home
         case .packs: model.screen = .settings
-        case .languages: model.screen = .importMedia
+        case .languages:
+            model.cancelInspect()
+            model.screen = .importMedia
         case .confirm: model.screen = .languages
         case .processing, .result: model.screen = .home
         case .compare: model.screen = .result
@@ -147,6 +149,7 @@ private struct HomeScreen: View {
             }
             PrimaryButton(title: model.text("home.pick")) { model.screen = .importMedia }
         }
+        .task { model.warmRecognition() }
     }
 
     private func homeStatus(_ job: SavedJob) -> String {
@@ -261,32 +264,48 @@ private struct LanguagesScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("lang.title"))
             if let draft = model.draft {
-                Text("\(draft.fileName) · \(PlanLogic.formatDuration(draft.duration))")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-                Text(model.text("lang.help"))
-                    .font(.body)
-                    .foregroundStyle(Palette.muted)
-                ForEach(draft.segments) { segment in
-                    segmentCard(segment, single: draft.segments.count == 1)
-                }
-                if draft.segments.count == 1 {
-                    QuietButton(title: model.text("lang.multi")) { model.addSegment() }
-                }
-                PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty) {
-                    model.screen = .confirm
+                Text(model.text("lang.duration", PlanLogic.formatDuration(draft.duration)))
+                    .font(.headline)
+                if model.analyzing {
+                    ProgressView()
+                        .tint(Palette.violet)
+                    Text(model.statusLine)
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                } else if draft.segments.isEmpty {
+                    Text(model.statusLine.isEmpty ? model.text("inspect.fail") : model.statusLine)
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                    QuietButton(title: model.text("inspect.retry")) { model.retryInspect() }
+                } else {
+                    let people = Set(draft.segments.map(\.speaker).filter { !$0.isEmpty }).count
+                    Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.muted)
+                    Text(model.text("lang.help"))
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                    ForEach(draft.segments) { segment in
+                        personCard(segment)
+                    }
+                    PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty) {
+                        model.screen = .confirm
+                    }
                 }
             }
         }
+        .task { await model.refreshLanguages() }
     }
 
-    private func segmentCard(_ segment: Segment, single: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !single {
-                Text(model.text("lang.part"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Palette.muted)
-            }
+    private func personCard(_ segment: Segment) -> some View {
+        let target: LangCode = if case .language(let code) = segment.destination { code } else { .en }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(model.text("lang.person", segment.speaker.isEmpty ? "1" : segment.speaker))
+                .font(.headline)
+            Text(segment.text.isEmpty ? model.text("lang.noExcerpt") : "« \(segment.text) »")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
             Picker(model.text("lang.spoken"), selection: Binding(
                 get: { segment.language },
                 set: { value in
@@ -300,10 +319,7 @@ private struct LanguagesScreen: View {
             }
             .pickerStyle(.menu)
             Picker(model.text("lang.target"), selection: Binding(
-                get: {
-                    if case .language(let code) = segment.destination { return code }
-                    return LangCode.en
-                },
+                get: { target },
                 set: { value in
                     guard var draft = model.draft, let index = draft.segments.firstIndex(where: { $0.id == segment.id }) else { return }
                     draft.segments[index].destination = .language(value)
@@ -311,18 +327,17 @@ private struct LanguagesScreen: View {
                     model.draft = draft
                 }
             )) {
-                ForEach(LangCode.allCases) { Text($0.displayName(in: model.appLanguage)).tag($0) }
+                ForEach(LangCode.allCases) { code in
+                    Text(code.displayName(in: model.appLanguage)).tag(code)
+                }
             }
             .pickerStyle(.menu)
-            if !single {
-                Text(model.text("lang.share", segment.share))
-                    .font(.subheadline.weight(.semibold))
-                Slider(value: Binding(
-                    get: { Double(segment.share) },
-                    set: { model.updateShare(segment.id, to: Int($0.rounded())) }
-                ), in: 0...100, step: 1)
-                Button(model.text("lang.remove")) { model.removeSegment(segment.id) }
-                    .frame(minHeight: 44)
+            if !model.readyLanguages.contains(target) || !model.readyLanguages.contains(segment.language) {
+                Button(model.downloadingLanguage == target ? model.text("lang.downloading", target.displayName(in: model.appLanguage)) : model.text("lang.download", target.displayName(in: model.appLanguage))) {
+                    model.downloadLanguage(target, from: segment.language)
+                }
+                .frame(minHeight: 44)
+                .disabled(model.downloadingLanguage != nil)
             }
         }
         .padding(12)
