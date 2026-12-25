@@ -358,7 +358,18 @@ private struct LanguagesScreen: View {
                     ForEach(draft.segments) { segment in
                         personCard(segment)
                     }
-                    PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty) {
+                    if !model.languagesKnown {
+                        Text(model.text("lang.checking"))
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.muted)
+                    }
+                    ForEach(missingLanguages(draft)) { code in
+                        languageDownload(code, source: sourceLanguage(for: code, in: draft))
+                    }
+                    PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty || !model.languagesKnown || !missingLanguages(draft).isEmpty) {
+                        for code in PlanLogic.neededLanguages(draft.segments) {
+                            model.include(code)
+                        }
                         model.screen = .confirm
                     }
                 }
@@ -402,17 +413,50 @@ private struct LanguagesScreen: View {
                 }
             }
             .pickerStyle(.menu)
-            if !model.readyLanguages.contains(target) || !model.readyLanguages.contains(segment.language) {
-                Button(model.downloadingLanguage == target ? model.text("lang.downloading", target.displayName(in: model.appLanguage)) : model.text("lang.download", target.displayName(in: model.appLanguage))) {
-                    model.downloadLanguage(target, from: segment.language)
-                }
-                .frame(minHeight: 44)
-                .disabled(model.downloadingLanguage != nil)
-            }
         }
         .padding(12)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
+    }
+
+    private func missingLanguages(_ draft: Draft) -> [LangCode] {
+        PlanLogic.neededLanguages(draft.segments)
+            .filter { model.downloadableLanguages.contains($0) && !model.readyLanguages.contains($0) }
+            .sorted { $0.rawValue < $1.rawValue }
+    }
+
+    private func sourceLanguage(for code: LangCode, in draft: Draft) -> LangCode {
+        if let segment = draft.segments.first(where: { segment in
+            if case .language(let target) = segment.destination { return target == code }
+            return false
+        }) {
+            return segment.language == code ? .fr : segment.language
+        }
+        return draft.segments.first?.language ?? .fr
+    }
+
+    private func languageDownload(_ code: LangCode, source: LangCode) -> some View {
+        let name = code.displayName(in: model.appLanguage)
+        let busy = model.downloadingLanguage == code
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(model.text("lang.need", name))
+                .font(.body)
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.text("lang.size", PlanLogic.formatBytes(50_000_000)))
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            if busy {
+                ProgressView().tint(Palette.violet)
+                QuietButton(title: model.text("lang.cancel")) { model.cancelDownload() }
+            } else {
+                PrimaryButton(title: model.text("lang.download", name), disabled: model.downloadingLanguage != nil) {
+                    model.downloadLanguage(code, from: source == code ? .fr : source)
+                }
+            }
+        }
+        .padding(14)
+        .background(Palette.coral.opacity(0.2), in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
@@ -423,6 +467,10 @@ private struct ConfirmScreen: View {
         @Bindable var model = model
         if let draft = model.draft {
             let issues = PlanLogic.issues(draft: draft, packs: model.packs, usage: model.usage, now: Date())
+            let blocking = issues.filter { issue in
+                if case .pack = issue { return false }
+                return true
+            }
             VStack(alignment: .leading, spacing: 14) {
                 ScreenTitle(text: model.text("confirm.title"))
                 Text(PlanLogic.uncalibratedEstimate(draft.duration))
@@ -457,15 +505,11 @@ private struct ConfirmScreen: View {
                     }
                 ))
                 .textFieldStyle(.roundedBorder)
-                ForEach(issues, id: \.self) { issue in
+                ForEach(blocking, id: \.self) { issue in
                     NoteCard(text: issueText(issue), tone: Palette.coral)
-                    if case .pack(let code) = issue {
-                        Button(model.text("confirm.add", code.displayName(in: model.appLanguage))) { model.include(code) }
-                            .frame(minHeight: 44)
-                    }
                 }
                 NoteCard(text: model.text("confirm.quota", PlanLogic.formatDuration(Quota.freeDailySourceSeconds)))
-                PrimaryButton(title: model.text("confirm.go"), disabled: !issues.isEmpty) { model.start() }
+                PrimaryButton(title: model.text("confirm.go"), disabled: !blocking.isEmpty) { model.start() }
             }
         }
     }

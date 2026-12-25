@@ -97,6 +97,8 @@ final class AppModel {
     var translationError: String?
     var downloadingLanguage: LangCode?
     var readyLanguages: Set<LangCode> = []
+    var downloadableLanguages: Set<LangCode> = []
+    var languagesKnown = false
     var analyzing = false
     var inspectPaused = false
     var inspectElapsed = 0
@@ -344,24 +346,27 @@ final class AppModel {
     func refreshLanguages() async {
         let availability = LanguageAvailability()
         var ready = Set<LangCode>()
+        var offered = Set<LangCode>()
         for code in LangCode.allCases {
             let status = await availability.status(
                 from: Locale.Language(identifier: "fr"),
                 to: Locale.Language(identifier: code.rawValue)
             )
-            if status == .installed { ready.insert(code) }
             let back = await availability.status(
                 from: Locale.Language(identifier: code.rawValue),
                 to: Locale.Language(identifier: "fr")
             )
-            if back == .installed { ready.insert(code) }
+            if status == .installed || back == .installed { ready.insert(code) }
+            if status == .installed || status == .supported || back == .installed || back == .supported {
+                offered.insert(code)
+            }
         }
         readyLanguages = ready
+        downloadableLanguages = offered
+        languagesKnown = true
     }
 
     func downloadLanguage(_ code: LangCode, from source: LangCode) {
-        include(source)
-        include(code)
         downloadingLanguage = code
         statusLine = text("lang.downloading", code.displayName(in: appLanguage))
         guard #available(iOS 18, *) else { return }
@@ -373,6 +378,12 @@ final class AppModel {
             config.invalidate()
         }
         translationConfig = config
+    }
+
+    func cancelDownload() {
+        downloadingLanguage = nil
+        translationConfig = nil
+        statusLine = text("lang.cancelled")
     }
 
     func updateShare(_ id: UUID, to value: Int) {
@@ -505,7 +516,10 @@ final class AppModel {
             let code = downloadingLanguage
             do {
                 try await session.prepareTranslation()
-                if let code { readyLanguages.insert(code) }
+                if let code {
+                    readyLanguages.insert(code)
+                    include(code)
+                }
                 downloadingLanguage = nil
                 statusLine = code.map { text("lang.ready", $0.displayName(in: appLanguage)) } ?? ""
             } catch {
