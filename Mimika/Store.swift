@@ -185,9 +185,11 @@ final class AppModel {
                 StepRecord(id: "probe", title: text("step.probe"), detail: text("step.probe.detail"), state: "pending"),
                 StepRecord(id: "audio", title: text("step.audio"), detail: text("step.audio.detail"), state: "pending"),
                 StepRecord(id: "speech", title: text("step.speech"), detail: text("step.speech.detail"), state: "pending"),
+                StepRecord(id: "voices", title: text("step.voices"), detail: text("step.voices.detail"), state: "pending"),
                 StepRecord(id: "split", title: text("step.split"), detail: text("step.split.detail"), state: "pending"),
                 StepRecord(id: "translate", title: text("step.translate"), detail: text("step.translate.detail"), state: "pending"),
                 StepRecord(id: "clone", title: text("step.clone"), detail: text("step.clone.detail"), state: "pending"),
+                StepRecord(id: "lips", title: text("step.lips"), detail: text("step.lips.detail"), state: "pending"),
                 StepRecord(id: "mix", title: text("step.mix"), detail: text("step.mix.detail"), state: "pending"),
                 StepRecord(id: "export", title: text("step.export"), detail: text("step.export.detail"), state: "pending")
             ],
@@ -329,15 +331,74 @@ final class AppModel {
                 transcript = spoken.text
                 job.transcript = transcript
                 try set(&job, "speech", "done")
-                job.steps[2].detail = spoken.note
+                detail(&job, "speech", spoken.note)
             } catch {
                 note(text("job.speechStop", error.localizedDescription))
                 try set(&job, "speech", "skipped")
-                job.steps[2].detail = error.localizedDescription
+                detail(&job, "speech", error.localizedDescription)
+            }
+
+            try set(&job, "voices", "active")
+            var timed = false
+            do {
+                detail(&job, "voices", text("job.voicesWait"))
+                let found = try await SpeakerSplit.turns(from: audio)
+                let speakerCount = Set(found.map(\.speaker)).count
+                if found.isEmpty {
+                    detail(&job, "voices", text("job.voicesNone"))
+                    try set(&job, "voices", "skipped")
+                } else if speakerCount >= 2 || transcript.isEmpty {
+                    var heard: [String] = []
+                    for (index, turn) in found.enumerated() {
+                        let line = text("job.turnN", turn.speaker, index + 1, found.count)
+                        note(line)
+                        detail(&job, "voices", line)
+                        let spoken: String
+                        if let slice = try? await MediaService.slice(audio: audio, start: turn.start, end: turn.end) {
+                            spoken = (try? await SpeechEngine.transcribeSlice(audioURL: slice)) ?? ""
+                        } else {
+                            spoken = ""
+                        }
+                        heard.append(spoken)
+                    }
+                    let built = Self.timedSegments(turns: found, texts: heard, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
+                    if built.isEmpty {
+                        note(text("job.turnEmpty"))
+                        detail(&job, "voices", text("job.turnEmpty"))
+                        try set(&job, "voices", "skipped")
+                    } else {
+                        draft.segments = built
+                        timed = true
+                        self.draft = draft
+                        detail(&job, "voices", text("job.voicesN", Set(built.map(\.speaker)).count))
+                        try set(&job, "voices", "done")
+                    }
+                } else {
+                    let parts = SpeakerSplit.apportion(transcript, across: found)
+                    let built = Self.timedSegments(turns: found, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
+                    if built.isEmpty {
+                        detail(&job, "voices", text("job.voicesNone"))
+                        try set(&job, "voices", "skipped")
+                    } else {
+                        draft.segments = built
+                        timed = true
+                        self.draft = draft
+                        detail(&job, "voices", text("job.voicesOne"))
+                        try set(&job, "voices", "done")
+                    }
+                }
+            } catch {
+                note(text("job.voicesFail", error.localizedDescription))
+                detail(&job, "voices", text("job.voicesFail", error.localizedDescription))
+                try set(&job, "voices", "skipped")
             }
 
             try set(&job, "split", "active")
-            if !transcript.isEmpty {
+            if timed {
+                let names = Set(draft.segments.map { $0.language.displayName(in: appLanguage) }).sorted().joined(separator: ", ")
+                detail(&job, "split", names)
+                try set(&job, "split", "done")
+            } else if !transcript.isEmpty {
                 let pieces = LanguageSplit.pieces(from: transcript)
                 let known = pieces.filter { $0.code != nil }
                 if !known.isEmpty {
@@ -361,11 +422,11 @@ final class AppModel {
                         return nil
                     }).sorted().joined(separator: ", ")
                     note(text("job.target", targets))
+                    detail(&job, "split", text("job.splitOk"))
                     try set(&job, "split", "done")
-                    job.steps[3].detail = text("job.splitOk")
                 } else {
+                    detail(&job, "split", text("job.splitUnknown"))
                     try set(&job, "split", "skipped")
-                    job.steps[3].detail = text("job.splitUnknown")
                 }
             } else {
                 try set(&job, "split", "skipped")
@@ -376,13 +437,21 @@ final class AppModel {
             let didTranslate = try await translate(draft: &draft, job: &job)
             self.draft = draft
 
+            struct SpokenLine {
+                var start: Double
+                var end: Double
+                var text: String
+                var language: LangCode
+                var speaker: String
+            }
             try set(&job, "clone", "active")
             var dubbed: URL?
             var cursor = 0.0
-            let lines: [(start: Double, text: String, language: LangCode)] = draft.segments.flatMap { segment in
-                let start = cursor
-                let window = draft.duration * Double(segment.share) / 100
-                cursor += window
+            let lines: [SpokenLine] = draft.segments.flatMap { segment in
+                let timedLine = segment.end > segment.start
+                let start = timedLine ? segment.start : cursor
+                let window = timedLine ? segment.end - segment.start : draft.duration * Double(segment.share) / 100
+                if !timedLine { cursor += window }
                 let sourceText = originals[segment.id] ?? segment.text
                 let translated = didTranslate && segment.text != sourceText && !segment.text.isEmpty
                 let spokenLanguage: LangCode
@@ -394,53 +463,105 @@ final class AppModel {
                     spokenLanguage = segment.language
                     spokenText = sourceText
                 }
-                guard !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return [(start: Double, text: String, language: LangCode)]()
+                let cleaned = spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { return [SpokenLine]() }
+                let pieces = Self.speechPieces(cleaned)
+                let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
+                if timedLine {
+                    let slice = window / Double(max(1, pieces.count))
+                    return pieces.enumerated().map { offset, piece in
+                        let pieceStart = start + Double(offset) * slice
+                        return SpokenLine(start: pieceStart, end: pieceStart + slice, text: piece, language: spokenLanguage, speaker: speaker)
+                    }
                 }
-                return Self.speechPieces(spokenText).map { (start: start, text: $0, language: spokenLanguage) }
+                return pieces.map { piece in
+                    SpokenLine(start: start, end: 0, text: piece, language: spokenLanguage, speaker: speaker)
+                }
             }
             if lines.isEmpty {
                 try set(&job, "clone", "skipped")
-                job.steps[5].detail = text("job.noText")
+                detail(&job, "clone", text("job.noText"))
+                try set(&job, "lips", "skipped")
+                detail(&job, "lips", text("job.lipsSkip"))
                 try set(&job, "mix", "skipped")
-                job.steps[6].detail = text("job.noMix")
+                detail(&job, "mix", text("job.noMix"))
             } else {
                 do {
                     if !didTranslate {
                         let reason = translationError ?? text("job.sameText")
                         note(text("job.speakSource", reason))
                     }
-                    note(text("job.reference"))
-                    job.steps[5].detail = text("job.voiceWait")
-                    self.job = job
-                    let reference = try await CloneEngine.shared.referenceClip(from: audio)
-                    var clips: [(start: Double, audio: URL)] = []
-                    var placed: [LangCode: Double] = [:]
+                    detail(&job, "clone", text("job.voiceWait"))
+                    var references: [String: URL] = [:]
+                    let speakers = Array(Set(lines.map(\.speaker))).sorted()
+                    for speaker in speakers {
+                        let span = draft.segments
+                            .filter { ($0.speaker.isEmpty ? "1" : $0.speaker) == speaker && $0.end > $0.start }
+                            .max { ($0.end - $0.start) < ($1.end - $1.start) }
+                        let source: URL
+                        if let span {
+                            let clipEnd = min(span.end, span.start + 12)
+                            source = (try? await MediaService.slice(audio: audio, start: span.start, end: clipEnd)) ?? audio
+                        } else {
+                            source = audio
+                        }
+                        note(text("job.refN", speaker))
+                        references[speaker] = try await CloneEngine.shared.referenceClip(from: source)
+                    }
+                    var spokenClips: [(url: URL, line: SpokenLine)] = []
                     for (index, line) in lines.enumerated() {
-                        let voiceLine = text("job.voiceN", index + 1, lines.count, line.language.displayName(in: appLanguage))
+                        let voiceLine = text("job.voicePerson", index + 1, lines.count, line.speaker, line.language.displayName(in: appLanguage))
                         note(voiceLine)
-                        job.steps[5].detail = voiceLine
-                        self.job = job
+                        detail(&job, "clone", voiceLine)
+                        let reference = references[line.speaker] ?? references.values.first
+                        guard let reference else { throw CloneEngineError.empty }
                         let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language)
-                        let at = max(line.start, placed[line.language] ?? line.start)
-                        clips.append((at, wav))
-                        let spoken = CMTimeGetSeconds(try await AVURLAsset(url: wav).load(.duration))
-                        placed[line.language] = at + max(0.2, spoken.isFinite ? spoken : 0.2)
+                        spokenClips.append((wav, line))
                     }
                     try set(&job, "clone", "done")
-                    job.steps[5].detail = text("job.voiceDone")
+                    detail(&job, "clone", text("job.voiceDone"))
+
+                    try set(&job, "lips", "active")
+                    let canLock = spokenClips.contains { $0.line.end > $0.line.start + 0.2 }
+                    var clips: [(start: Double, end: Double, audio: URL)] = []
+                    var tail = 0.0
+                    for (index, item) in spokenClips.enumerated() {
+                        let window = item.line.end - item.line.start
+                        if window > 0.2 {
+                            let line = text("job.lipsN", index + 1, spokenClips.count)
+                            note(line)
+                            detail(&job, "lips", line)
+                            let fitted = (try? await MediaService.fit(audio: item.url, duration: window)) ?? item.url
+                            clips.append((item.line.start, item.line.end, fitted))
+                            tail = max(tail, item.line.end)
+                        } else {
+                            let at = max(item.line.start, tail)
+                            clips.append((at, 0, item.url))
+                            let seconds = CMTimeGetSeconds(try await AVURLAsset(url: item.url).load(.duration))
+                            tail = at + max(0.2, seconds.isFinite ? seconds : 0.2)
+                        }
+                    }
+                    if canLock {
+                        detail(&job, "lips", text("job.lipsDone"))
+                        try set(&job, "lips", "done")
+                    } else {
+                        detail(&job, "lips", text("job.lipsSkip"))
+                        try set(&job, "lips", "skipped")
+                    }
                     try set(&job, "mix", "active")
                     note(text("job.mixing"))
                     dubbed = try await MediaService.mix(video: videoURL, clips: clips)
                     job.producedVoice = true
                     try set(&job, "mix", "done")
-                    job.steps[6].detail = text("job.mixDone")
+                    detail(&job, "mix", text("job.mixDone"))
                 } catch {
                     note(text("job.cloneFail", error.localizedDescription))
                     try set(&job, "clone", "skipped")
-                    job.steps[5].detail = error.localizedDescription
+                    detail(&job, "clone", error.localizedDescription)
+                    try set(&job, "lips", "skipped")
+                    detail(&job, "lips", text("job.lipsSkip"))
                     try set(&job, "mix", "skipped")
-                    job.steps[6].detail = text("job.mixCancel")
+                    detail(&job, "mix", text("job.mixCancel"))
                     job.producedVoice = false
                 }
             }
@@ -483,12 +604,12 @@ final class AppModel {
             return "\(segment.language.rawValue)->\(target)"
         })
         if groups.isEmpty {
-            job.steps[4].detail = text("job.noDest")
+            detail(&job, "translate", text("job.noDest"))
             try set(&job, "translate", "skipped")
             return false
         }
         guard #available(iOS 18, *) else {
-            job.steps[4].detail = text("job.need18")
+            detail(&job, "translate", text("job.need18"))
             try set(&job, "translate", "skipped")
             return false
         }
@@ -508,7 +629,7 @@ final class AppModel {
             }
             pendingTexts = pieces.map(\.text)
             pendingResults = []
-            job.steps[4].detail = text("job.accept", source.displayName(in: appLanguage), target.displayName(in: appLanguage))
+            detail(&job, "translate", text("job.accept", source.displayName(in: appLanguage), target.displayName(in: appLanguage)))
             self.job = job
             do {
                 try await requestTranslation(source: from, target: to)
@@ -531,11 +652,11 @@ final class AppModel {
             }
         }
         if translated == 0 {
-            job.steps[4].detail = translationError ?? text("job.pairFail")
+            detail(&job, "translate", translationError ?? text("job.pairFail"))
             try set(&job, "translate", "skipped")
             return false
         }
-        job.steps[4].detail = text("job.translated")
+        detail(&job, "translate", text("job.translated"))
         try set(&job, "translate", "done")
         return true
     }
@@ -634,6 +755,9 @@ final class AppModel {
                     "language": segment.language.rawValue,
                     "share": segment.share,
                     "text": segment.text,
+                    "speaker": segment.speaker,
+                    "start": segment.start,
+                    "end": segment.end,
                     "destination": {
                         switch segment.effectiveDestination() {
                         case .original: return "original"
@@ -646,15 +770,29 @@ final class AppModel {
         let data = try JSONSerialization.data(withJSONObject: plan, options: [.prettyPrinted])
         try data.write(to: planURL)
         var subtitles: URL?
-        if let transcript, !transcript.isEmpty {
+        let captioned = draft.segments.filter { !$0.text.isEmpty }
+        if !captioned.isEmpty {
             let vtt = folder.appendingPathComponent("Mimika-sous-titres-\(stamp).vtt")
             var body = "WEBVTT\n\n"
-            var clock = 0.0
-            for segment in draft.segments where !segment.text.isEmpty {
-                let end = clock + max(1, draft.duration * Double(segment.share) / 100)
-                body += "\(vttTime(clock)) --> \(vttTime(end))\n\(segment.text)\n\n"
-                clock = end
+            let timed = captioned.contains { $0.end > $0.start }
+            if timed {
+                for segment in captioned.sorted(by: { $0.start < $1.start }) {
+                    let end = max(segment.end, segment.start + 0.4)
+                    body += "\(vttTime(segment.start)) --> \(vttTime(end))\n\(segment.text)\n\n"
+                }
+            } else {
+                var clock = 0.0
+                for segment in captioned {
+                    let end = clock + max(1, draft.duration * Double(segment.share) / 100)
+                    body += "\(vttTime(clock)) --> \(vttTime(end))\n\(segment.text)\n\n"
+                    clock = end
+                }
             }
+            try body.write(to: vtt, atomically: true, encoding: .utf8)
+            subtitles = vtt
+        } else if let transcript, !transcript.isEmpty {
+            let vtt = folder.appendingPathComponent("Mimika-sous-titres-\(stamp).vtt")
+            let body = "WEBVTT\n\n\(vttTime(0)) --> \(vttTime(max(1, draft.duration)))\n\(transcript)\n\n"
             try body.write(to: vtt, atomically: true, encoding: .utf8)
             subtitles = vtt
         }
@@ -680,6 +818,36 @@ final class AppModel {
     private func vttTime(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%02d:%02d:%02d.000", total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    private func detail(_ job: inout SavedJob, _ id: String, _ line: String) {
+        if let index = job.steps.firstIndex(where: { $0.id == id }) {
+            job.steps[index].detail = line
+        }
+        self.job = job
+    }
+
+    static func timedSegments(turns: [SpeakerSplit.Turn], texts: [String], previous: [Segment], fallback: LangCode) -> [Segment] {
+        var items: [Segment] = []
+        for (turn, raw) in zip(turns, texts) {
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { continue }
+            let source = LanguageSplit.code(of: cleaned) ?? fallback
+            items.append(Segment(
+                id: UUID(),
+                language: source,
+                share: max(1, Int((turn.end - turn.start) * 100)),
+                forceSource: false,
+                destination: dubDestination(source: source, previous: previous),
+                text: cleaned,
+                speaker: turn.speaker,
+                start: turn.start,
+                end: turn.end
+            ))
+        }
+        let shares = PlanLogic.rescale(items.map(\.share))
+        for index in items.indices { items[index].share = shares[index] }
+        return items
     }
 
     private func set(_ job: inout SavedJob, _ id: String, _ state: String) throws {

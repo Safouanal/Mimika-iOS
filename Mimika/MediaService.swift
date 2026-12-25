@@ -79,7 +79,29 @@ enum MediaService {
         return values?.volumeAvailableCapacityForImportantUsage
     }
 
-    static func mix(video: URL, clips: [(start: Double, audio: URL)]) async throws -> URL {
+    static func slice(audio: URL, start: Double, end: Double) async throws -> URL {
+        let asset = AVURLAsset(url: audio)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-slice-\(UUID().uuidString).m4a")
+        if FileManager.default.fileExists(atPath: output.path) {
+            try FileManager.default.removeItem(at: output)
+        }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw MediaError.exportFailed
+        }
+        let begin = max(0, start)
+        let length = max(0.3, end - begin)
+        session.timeRange = CMTimeRange(start: CMTime(seconds: begin, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600))
+        try await session.export(to: output, as: .m4a)
+        return output
+    }
+
+    static func fit(audio: URL, duration: Double) async throws -> URL {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.renderFit(audio: audio, duration: duration)
+        }.value
+    }
+
+    static func mix(video: URL, clips: [(start: Double, end: Double, audio: URL)]) async throws -> URL {
         let asset = AVURLAsset(url: video)
         let composition = AVMutableComposition()
         let duration = try await asset.load(.duration)
@@ -93,13 +115,17 @@ enum MediaService {
         guard let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw MediaError.exportFailed
         }
-        for clip in clips {
-            let speech = AVURLAsset(url: clip.audio)
-            guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else { continue }
-            let speechDuration = try await speech.load(.duration)
-            let at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
-            try voice.insertTimeRange(CMTimeRange(start: .zero, duration: speechDuration), of: speechTrack, at: at)
+        let seconds = max(0.1, CMTimeGetSeconds(duration))
+        let bed = try await Task.detached(priority: .userInitiated) {
+            try Self.timeline(clips: clips, duration: seconds)
+        }.value
+        let speech = AVURLAsset(url: bed)
+        guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else {
+            throw MediaError.exportFailed
         }
+        let speechDuration = try await speech.load(.duration)
+        let placed = CMTimeMinimum(duration, speechDuration)
+        try voice.insertTimeRange(CMTimeRange(start: .zero, duration: placed), of: speechTrack, at: .zero)
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
         let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
         var lastError = L10n.t("media.exportDub")
@@ -118,5 +144,131 @@ enum MediaService {
             }
         }
         throw MediaError.message(lastError)
+    }
+
+    private static func renderFit(audio: URL, duration: Double) throws -> URL {
+        let input = try AVAudioFile(forReading: audio)
+        let format = input.processingFormat
+        let source = Double(input.length) / format.sampleRate
+        guard source > 0.05, duration > 0.05, input.length > 0 else { return audio }
+        var rate = Float(source / duration)
+        rate = min(1.45, max(0.72, rate))
+        if abs(rate - 1) < 0.05 { return audio }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        pitch.rate = rate
+        pitch.pitch = 0
+        engine.attach(player)
+        engine.attach(pitch)
+        engine.connect(player, to: pitch, format: format)
+        engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        let maxFrames: AVAudioFrameCount = 4096
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: maxFrames)
+        try engine.start()
+        player.scheduleFile(input, at: nil)
+        player.play()
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-fit-\(UUID().uuidString).caf")
+        let out = try AVAudioFile(forWriting: output, settings: format.settings)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: maxFrames) else {
+            return audio
+        }
+        let expected = AVAudioFramePosition(Double(input.length) / Double(rate)) + AVAudioFramePosition(format.sampleRate * 0.2)
+        var stalled = 0
+        var wrote = false
+        while engine.manualRenderingSampleTime < expected {
+            let remaining = expected - engine.manualRenderingSampleTime
+            if remaining <= 0 { break }
+            let frames = min(maxFrames, AVAudioFrameCount(remaining))
+            let status = try engine.renderOffline(frames, to: buffer)
+            switch status {
+            case .success:
+                try out.write(from: buffer)
+                wrote = true
+                stalled = 0
+            case .insufficientDataFromInputNode, .cannotDoInCurrentContext:
+                stalled += 1
+                if stalled > 4 { break }
+            case .error:
+                player.stop()
+                engine.stop()
+                return audio
+            @unknown default:
+                stalled += 1
+                if stalled > 4 { break }
+            }
+        }
+        player.stop()
+        engine.stop()
+        return wrote ? output : audio
+    }
+
+    private static func timeline(clips: [(start: Double, end: Double, audio: URL)], duration: Double) throws -> URL {
+        let sampleRate = 24_000.0
+        let total = max(1, Int(duration * sampleRate))
+        var samples = [Float](repeating: 0, count: total)
+        for clip in clips {
+            let incoming = try monoSamples(clip.audio, sampleRate: sampleRate)
+            guard !incoming.isEmpty else { continue }
+            let begin = max(0, Int(clip.start * sampleRate))
+            let limit = clip.end > clip.start ? min(total, Int(clip.end * sampleRate)) : min(total, begin + incoming.count)
+            if begin >= limit { continue }
+            let count = min(incoming.count, limit - begin)
+            for index in 0..<count {
+                let at = begin + index
+                let mixed = samples[at] + incoming[index]
+                samples[at] = max(-1, min(1, mixed))
+            }
+        }
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
+            throw MediaError.exportFailed
+        }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-bed-\(UUID().uuidString).caf")
+        let file = try AVAudioFile(forWriting: output, settings: format.settings)
+        let chunk = 24_000
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk)) else {
+            throw MediaError.exportFailed
+        }
+        var offset = 0
+        while offset < samples.count {
+            let count = min(chunk, samples.count - offset)
+            buffer.frameLength = AVAudioFrameCount(count)
+            if let channel = buffer.floatChannelData?[0] {
+                samples.withUnsafeBufferPointer { source in
+                    channel.update(from: source.baseAddress! + offset, count: count)
+                }
+            }
+            try file.write(from: buffer)
+            offset += count
+        }
+        return output
+    }
+
+    private static func monoSamples(_ url: URL, sampleRate: Double) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        guard file.length > 0,
+              let dest = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+            return []
+        }
+        try file.read(into: input)
+        guard let converter = AVAudioConverter(from: file.processingFormat, to: dest) else { return [] }
+        let ratio = sampleRate / file.processingFormat.sampleRate
+        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 64
+        guard let output = AVAudioPCMBuffer(pcmFormat: dest, frameCapacity: capacity) else { return [] }
+        var consumed = false
+        var error: NSError?
+        converter.convert(to: output, error: &error) { _, status in
+            if consumed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            status.pointee = .haveData
+            return input
+        }
+        if error != nil { return [] }
+        guard let channel = output.floatChannelData?[0] else { return [] }
+        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
     }
 }

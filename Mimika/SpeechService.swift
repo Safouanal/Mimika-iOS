@@ -67,6 +67,10 @@ enum SpeechEngine {
         #endif
     }
 
+    static func transcribeSlice(audioURL: URL) async throws -> String {
+        try await LocalTranscriber.shared.transcribe(url: audioURL) { _ in }
+    }
+
     private static func authorize() async throws {
         let status = await withCheckedContinuation { (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
@@ -372,6 +376,10 @@ enum LanguageSplit {
         return zip(merged, shares).map { item, share in
             Piece(code: item.0, text: item.1, share: share)
         }
+    }
+
+    static func code(of text: String) -> LangCode? {
+        map(NLLanguageRecognizer.dominantLanguage(for: text))
     }
 
     private static func map(_ language: NLLanguage?) -> LangCode? {

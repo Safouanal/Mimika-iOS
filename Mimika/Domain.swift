@@ -67,9 +67,64 @@ struct Segment: Identifiable, Codable, Equatable {
     var forceSource: Bool
     var destination: Destination
     var text: String
+    var speaker: String
+    var start: Double
+    var end: Double
+
+    init(
+        id: UUID,
+        language: LangCode,
+        share: Int,
+        forceSource: Bool,
+        destination: Destination,
+        text: String,
+        speaker: String = "",
+        start: Double = 0,
+        end: Double = 0
+    ) {
+        self.id = id
+        self.language = language
+        self.share = share
+        self.forceSource = forceSource
+        self.destination = destination
+        self.text = text
+        self.speaker = speaker
+        self.start = start
+        self.end = end
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        language = try container.decode(LangCode.self, forKey: .language)
+        share = try container.decode(Int.self, forKey: .share)
+        forceSource = try container.decode(Bool.self, forKey: .forceSource)
+        destination = try container.decode(Destination.self, forKey: .destination)
+        text = try container.decode(String.self, forKey: .text)
+        speaker = try container.decodeIfPresent(String.self, forKey: .speaker) ?? ""
+        start = try container.decodeIfPresent(Double.self, forKey: .start) ?? 0
+        end = try container.decodeIfPresent(Double.self, forKey: .end) ?? 0
+    }
 
     func effectiveDestination() -> Destination {
         forceSource ? .language(language) : destination
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, language, share, forceSource, destination, text, speaker, start, end
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(language, forKey: .language)
+        try container.encode(share, forKey: .share)
+        try container.encode(forceSource, forKey: .forceSource)
+        try container.encode(destination, forKey: .destination)
+        try container.encode(text, forKey: .text)
+        try container.encode(speaker, forKey: .speaker)
+        try container.encode(start, forKey: .start)
+        try container.encode(end, forKey: .end)
     }
 }
 
