@@ -51,7 +51,10 @@ actor CloneEngine {
     }
 
     func speak(text: String, reference: URL, language: LangCode) async throws -> URL {
-        let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = text
+            .replacingOccurrences(of: ". . .", with: "...")
+            .replacingOccurrences(of: " . .", with: "...")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)

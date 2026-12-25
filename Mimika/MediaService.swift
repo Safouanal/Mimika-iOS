@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
 import Vision
 
@@ -568,7 +569,8 @@ enum MediaService {
         let request = VNDetectFaceLandmarksRequest()
         for await result in generator.images(for: times) {
             guard case .success(_, let image, let actual) = result else { continue }
-            let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+            guard let bitmap = rgba(image) else { continue }
+            let handler = VNImageRequestHandler(cgImage: bitmap, orientation: .up, options: [:])
             guard (try? handler.perform([request])) != nil, let faces = request.results else { continue }
             guard let open = faces.compactMap({ mouthAperture($0) }).max(), open > 0 else { continue }
             cues.append((actual.seconds, open))
@@ -629,6 +631,25 @@ enum MediaService {
         let ys = region.normalizedPoints.map(\.y)
         guard let low = ys.min(), let high = ys.max() else { return nil }
         return high - low
+    }
+
+    /// Video frames often arrive in a layout Vision rejects. Draw them as plain RGBA first.
+    private static func rgba(_ image: CGImage) -> CGImage? {
+        let width = image.width
+        let height = image.height
+        guard width > 8, height > 8 else { return nil }
+        let row = width * 4
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: row,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
 }

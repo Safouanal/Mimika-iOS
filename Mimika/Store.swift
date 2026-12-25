@@ -151,7 +151,6 @@ final class AppModel {
         warmStarted = true
         Task {
             await SpeakerSplit.prepareModels()
-            await SpeechEngine.warm()
         }
     }
 
@@ -897,15 +896,25 @@ final class AppModel {
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     for speaker in speakers {
                         let owned = draft.turns
-                            .filter { $0.speaker == speaker && $0.end - $0.start >= 1.2 }
+                            .filter { $0.speaker == speaker && $0.end - $0.start >= 0.7 }
                             .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
-                        let source: URL
-                        if let turn = owned.first {
-                            let length = min(10, turn.end - turn.start)
+                        var clips: [URL] = []
+                        var gathered = 0.0
+                        for turn in owned where gathered < 10 {
+                            let room = 10 - gathered
+                            let length = min(room, turn.end - turn.start)
+                            guard length >= 0.6 else { continue }
                             let begin = turn.start + max(0, (turn.end - turn.start - length) / 2)
-                            source = (try? await MediaService.slice(audio: audio, start: begin, end: begin + length)) ?? audio
+                            if let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) {
+                                clips.append(slice)
+                                gathered += length
+                            }
+                        }
+                        let source: URL
+                        if clips.count > 1, let joined = try? await MediaService.join(urls: clips) {
+                            source = joined
                         } else {
-                            source = audio
+                            source = clips.first ?? audio
                         }
                         note(text("job.refN", speaker))
                         references[speaker] = try await CloneEngine.shared.referenceClip(from: source)

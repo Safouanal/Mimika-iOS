@@ -429,7 +429,7 @@ private actor LocalTranscriber {
         let models = try await AsrModels.downloadAndLoad(
             configuration: configuration,
             version: .v3,
-            encoderComputeUnits: .all
+            encoderComputeUnits: .cpuAndGPU
         )
         let created = AsrManager()
         try await created.loadModels(models)
