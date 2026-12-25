@@ -10,6 +10,16 @@ C’est le projet iOS. Ce n’est pas une page web.
 
 Ce projet a été écrit sans Xcode. Il n’a pas été compilé, signé, ni lancé sur un iPhone ici. Si Xcode signale un symbole dans `SpeechService.swift`, c’est que le SDK local ne correspond pas à la doc SpeechAnalyzer consultée (décembre 2026). Ne remplacez pas cet échec par une voix inventée.
 
+## Mettre à jour
+
+Xcode verrouille Git, ce qui obligeait à le quitter avant chaque `git pull`. Une fois ce script récupéré :
+
+```bash
+cd "$(find "$HOME" -name 'Mimika.xcodeproj' -maxdepth 5 -print -quit | xargs dirname)" && ./pull.sh
+```
+
+Xcode peut rester ouvert. Quitte-le une seule fois après le premier passage : il arrête alors de reprendre le verrou. Le contrôle de source d’Xcode est désactivé (Réglages → Source Control) pour cette raison. Le terminal suffit pour récupérer le code.
+
 ## Ce que l’app fait
 
 - Import par le sélecteur Photos ou Fichiers, puis copie dans le dossier de l’app. Pas d’accès en lecture à toute la photothèque.
