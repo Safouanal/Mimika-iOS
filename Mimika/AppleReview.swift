@@ -53,7 +53,7 @@ enum AppleReview {
             }
         }
         let prompt = """
-        Tu contrôles un doublage. Une similarité proche de 1 veut dire la même voix. En dessous de 0.50, ce sont deux personnes, même du même genre. Une personne peut revenir plusieurs fois.
+        Tu contrôles un doublage. Une similarité proche de 1 veut dire la même voix. Deux hommes, ou deux femmes, restent deux personnes tant que la similarité est sous 0.78. MERGE seulement à partir de 0.78, quand c’est vraiment la même personne qui revient.
         \(lines.joined(separator: "\n"))
         Réponds uniquement des lignes comme:
         PEOPLE 3

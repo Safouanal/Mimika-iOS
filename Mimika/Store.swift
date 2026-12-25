@@ -332,7 +332,7 @@ final class AppModel {
                     noteInspect(text("apple.people", count))
                 }
                 let pairs = SpeakerSplit.latestVoicePairs()
-                let allowed = Set(pairs.filter { $0.2 >= 0.50 }.map { Self.pairKey($0.0, $0.1) })
+                let allowed = Set(pairs.filter { $0.2 >= 0.78 }.map { Self.pairKey($0.0, $0.1) })
                 let accepted = decision.merges.filter { allowed.contains(Self.pairKey($0.0, $0.1)) }
                 if !accepted.isEmpty {
                     let map = Self.mergeMap(accepted)

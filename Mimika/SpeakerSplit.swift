@@ -63,7 +63,7 @@ enum SpeakerSplit {
                 let speaker: String
                 if let embedding = embedClip(region, samples: samples, diarizer: diarizer) {
                     let match = bestMatch(embedding, centers: centers)
-                    if match.score < 0.56, region.end - region.start >= 1.8, centers.count < 8 {
+                    if match.score < 0.64, region.end - region.start >= 1.2, centers.count < 8 {
                         let created = "\(centers.count + 1)"
                         centers.append((speaker: created, center: embedding))
                         speaker = created
@@ -188,7 +188,7 @@ enum SpeakerSplit {
         guard !items.isEmpty else { return [] }
         var groups: [[Int]] = items.indices.map { [$0] }
         var centers: [[Float]] = items.map(\.1)
-        let join: Float = 0.68
+        let join: Float = 0.74
         while groups.count > 1 {
             var bestI = 0
             var bestJ = 1
@@ -226,7 +226,7 @@ enum SpeakerSplit {
                     nearest = other
                 }
             }
-            if nearestScore < 0.66, durations[short] >= 0.8 { break }
+            if nearestScore < 0.74, durations[short] >= 0.8 { break }
             let target = min(short, nearest)
             let source = max(short, nearest)
             groups[target].append(contentsOf: groups[source])
@@ -343,7 +343,7 @@ enum SpeakerSplit {
             let top = Set(totals.sorted { $0.value > $1.value }.prefix(6).map(\.key))
             collapsed = collapsed.filter { top.contains($0.speaker) }
         } else if speakers.count > 1 {
-            let kept = Set(totals.filter { $0.value >= 1.8 }.keys)
+            let kept = Set(totals.filter { $0.value >= 0.9 }.keys)
             if !kept.isEmpty {
                 collapsed = collapsed.filter { kept.contains($0.speaker) }
             }
