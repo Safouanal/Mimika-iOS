@@ -896,14 +896,14 @@ final class AppModel {
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     for speaker in speakers {
                         let owned = draft.turns
-                            .filter { $0.speaker == speaker && $0.end - $0.start >= 0.7 }
+                            .filter { $0.speaker == speaker && $0.end - $0.start >= 0.45 }
                             .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
                         var clips: [URL] = []
                         var gathered = 0.0
                         for turn in owned where gathered < 10 {
                             let room = 10 - gathered
                             let length = min(room, turn.end - turn.start)
-                            guard length >= 0.6 else { continue }
+                            guard length >= 0.4 else { continue }
                             let begin = turn.start + max(0, (turn.end - turn.start - length) / 2)
                             if let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) {
                                 clips.append(slice)

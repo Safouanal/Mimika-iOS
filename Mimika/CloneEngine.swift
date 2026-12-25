@@ -33,6 +33,7 @@ actor CloneEngine {
     func referenceClip(from audio: URL) async throws -> URL {
         let asset = AVURLAsset(url: audio)
         let duration = try await asset.load(.duration)
+        // mimi_encoderv2 accepts exactly 10 seconds. Longer audio is cut.
         let seconds = min(10, max(1, CMTimeGetSeconds(duration)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-ref-\(UUID().uuidString).m4a")
         if FileManager.default.fileExists(atPath: output.path) {
@@ -55,7 +56,8 @@ actor CloneEngine {
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)
-        let key = "\(pack.rawValue)|\(reference.path)"
+        // The Mimi embedding is not tied to a language. One clone serves every pack.
+        let key = reference.path
         let voice: PocketTtsVoiceData
         if let cached = voices[key] {
             voice = cached
@@ -83,7 +85,20 @@ actor CloneEngine {
             spoken.removeSubrange(range)
         }
         spoken = spoken.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-        return spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        spoken = spoken.replacingOccurrences(
+            of: #"([a-zàâäéèêëïîôùûüç])\s+(There|The|I|We|She|He|They|It|And|But|So|Then|Well|This|That)\b"#,
+            with: "$1. $2",
+            options: .regularExpression
+        )
+        spoken = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if spoken.hasSuffix(",") {
+            spoken.removeLast()
+            spoken += "."
+        }
+        if let last = spoken.last, !".?!…".contains(last) {
+            spoken += "."
+        }
+        return spoken
     }
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
