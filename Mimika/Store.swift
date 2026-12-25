@@ -1089,12 +1089,16 @@ final class AppModel {
                 } else {
                     targetName = sourceName
                 }
+                let spokenSeconds = draft.segments[index].end > draft.segments[index].start
+                    ? draft.segments[index].end - draft.segments[index].start
+                    : Double(max(4, translatedText.split(whereSeparator: \.isWhitespace).count)) / 2.4
                 reviews.append(AppleReview.TranslationLine(
                     id: index,
                     source: draft.segments[index].text,
                     translation: translatedText,
                     from: sourceName,
-                    to: targetName
+                    to: targetName,
+                    seconds: spokenSeconds
                 ))
                 draft.segments[index].text = translatedText
                 translated += 1

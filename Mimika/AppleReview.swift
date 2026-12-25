@@ -14,6 +14,7 @@ enum AppleReview {
         var translation: String
         var from: String
         var to: String
+        var seconds: Double
     }
 
     struct SyncLine: Sendable {
@@ -64,31 +65,102 @@ enum AppleReview {
         return VoiceDecision(used: true, count: firstNumber(after: "PEOPLE", in: answer), merges: mergePairs(in: answer))
     }
 
+    /// Rewrites each line so it keeps the surrounding meaning and fits the
+    /// time that person actually speaks. Without the on-device model, the
+    /// line is only shortened to the time limit.
     static func fixTranslations(_ lines: [TranslationLine]) async -> [Int: String] {
-        let sample = lines.prefix(8).filter { !$0.translation.isEmpty && !$0.source.isEmpty }
-        guard !sample.isEmpty else { return [:] }
-        let body = sample.map { line in
-            "ID \(line.id)\nSOURCE \(line.from): \(line.source.prefix(280))\nTRANSLATION \(line.to): \(line.translation.prefix(280))"
-        }.joined(separator: "\n")
-        let prompt = """
-        Tu vérifies un doublage. Si une traduction oublie une phrase, change le sens, ou reste dans la langue source, corrige-la dans la langue cible. Sinon laisse-la.
-        \(body)
-        Une ligne par ID, exactement sous cette forme:
-        ID 0 OK
-        ID 1 FIX texte corrigé
-        """
-        guard let answer = await ask(prompt) else { return [:] }
-        var fixes: [Int: String] = [:]
-        for raw in answer.split(separator: "\n") {
-            let line = String(raw)
-            guard let idRange = line.range(of: #"ID\s+\d+"#, options: .regularExpression),
-                  let id = Int(line[idRange].filter(\.isNumber)) else { continue }
-            guard let fixRange = line.range(of: #"FIX\s+"#, options: .regularExpression) else { continue }
-            let text = String(line[fixRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 8 else { continue }
-            fixes[id] = text
+        let ordered = lines.sorted { $0.id < $1.id }.filter { !$0.translation.isEmpty && !$0.source.isEmpty }
+        guard !ordered.isEmpty else { return [:] }
+        var result: [Int: String] = [:]
+        for line in ordered {
+            let fitted = trimToTime(line.translation, seconds: line.seconds)
+            if fitted != line.translation { result[line.id] = fitted }
         }
-        return fixes
+        guard isReady else { return result }
+        var start = 0
+        while start < ordered.count {
+            let end = min(ordered.count, start + 5)
+            let batch = Array(ordered[start..<end])
+            let before = start > 0 ? ordered[start - 1] : nil
+            let after = end < ordered.count ? ordered[end] : nil
+            if let rewritten = await rewrite(batch, before: before, after: after) {
+                for (id, text) in rewritten {
+                    guard let line = batch.first(where: { $0.id == id }) else { continue }
+                    let fitted = trimToTime(text, seconds: line.seconds)
+                    let words = wordCount(fitted)
+                    let floor = max(2, Int((max(0.8, line.seconds) * 1.1).rounded()))
+                    if words < floor, wordCount(result[id] ?? line.translation) >= floor { continue }
+                    guard words >= 1, fitted.count >= 2 else { continue }
+                    result[id] = fitted
+                }
+            }
+            start = end
+        }
+        return result
+    }
+
+    private static func rewrite(_ batch: [TranslationLine], before: TranslationLine?, after: TranslationLine?) async -> [Int: String]? {
+        guard let target = batch.first?.to else { return nil }
+        var body: [String] = []
+        if let before {
+            body.append("AVANT (\(before.to)): \(before.translation.prefix(180))")
+        }
+        for line in batch {
+            let budget = wordBudget(line.seconds)
+            body.append("""
+            ID \(line.id) | \(String(format: "%.1f", line.seconds))s | \(budget) mots maximum
+            SOURCE \(line.from): \(line.source.prefix(320))
+            ACTUEL \(line.to): \(line.translation.prefix(320))
+            """)
+        }
+        if let after {
+            body.append("APRES (\(after.from)): \(after.source.prefix(180))")
+        }
+        let prompt = """
+        Tu réécris un doublage. Langue à écrire: \(target).
+        Pour chaque ID, écris une phrase complète qui garde le sens de SOURCE.
+        Sers-toi de AVANT et APRES pour les pronoms, le sujet et ce dont on parle.
+        N'ajoute aucun fait. Reste sous le nombre de mots maximum: c'est le temps où la personne parle.
+        Si ACTUEL est déjà juste et assez court, recopie-le.
+        Une seule ligne par ID, rien d'autre:
+        ID 4 phrase réécrite
+        \(body.joined(separator: "\n"))
+        """
+        guard let answer = await ask(prompt) else { return nil }
+        var found: [Int: String] = [:]
+        for raw in answer.split(separator: "\n") {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard let match = line.range(of: #"^ID\s+(\d+)\s+(?:FIX\s+|OK\s+)?"#, options: .regularExpression) else { continue }
+            let head = String(line[match])
+            guard let id = Int(head.filter(\.isNumber)) else { continue }
+            var text = String(line[match.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.uppercased() == "OK" || text.isEmpty { continue }
+            if text.hasPrefix("\""), text.hasSuffix("\""), text.count > 2 {
+                text = String(text.dropFirst().dropLast())
+            }
+            found[id] = text
+        }
+        return found.isEmpty ? nil : found
+    }
+
+    static func trimToTime(_ text: String, seconds: Double) -> String {
+        let budget = wordBudget(seconds)
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count > budget else { return text }
+        let cut = words.prefix(budget).joined(separator: " ")
+        if let mark = cut.lastIndex(where: { ".!?…".contains($0) }),
+           cut.distance(from: cut.startIndex, to: mark) > 12 {
+            return String(cut[...mark]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cut
+    }
+
+    private static func wordBudget(_ seconds: Double) -> Int {
+        max(4, Int((max(0.8, seconds) * 3.4).rounded()))
+    }
+
+    private static func wordCount(_ text: String) -> Int {
+        text.split(whereSeparator: \.isWhitespace).count
     }
 
     static func resetSync(_ lines: [SyncLine]) async -> Set<Int> {
