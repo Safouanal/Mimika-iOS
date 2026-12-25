@@ -137,16 +137,19 @@ enum MediaService {
         guard let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw MediaError.exportFailed
         }
+        var cursor = CMTime.zero
         for clip in clips.sorted(by: { $0.start < $1.start }) {
             let speech = AVURLAsset(url: clip.audio)
             guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else { continue }
             let speechDuration = try await speech.load(.duration)
-            let at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
+            var at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
+            if CMTimeCompare(at, cursor) < 0 { at = cursor }
             let room = CMTimeSubtract(duration, at)
             guard CMTimeCompare(room, CMTime(seconds: 0.05, preferredTimescale: 600)) > 0,
                   CMTimeCompare(speechDuration, .zero) > 0 else { continue }
             let inserted = CMTimeMinimum(speechDuration, room)
             try voice.insertTimeRange(CMTimeRange(start: .zero, duration: inserted), of: speechTrack, at: at)
+            cursor = CMTimeAdd(at, inserted)
         }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
         let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
@@ -369,7 +372,7 @@ enum MediaService {
         let ratio = takeDuration / originalDuration
         var used = take
         var lead = takeSpeech.start
-        if ratio > 1.08 || ratio < 0.92 {
+        if ratio > 1.08 {
             let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.03), to: takeSpeech.end + 0.04)
             let fitted = try renderFit(audio: trimmed, duration: originalDuration)
             used = fitted
