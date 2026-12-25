@@ -69,7 +69,7 @@ enum SpeechEngine {
     }
 
     static func warm() async {
-        try? await LocalTranscriber.shared.prepare()
+        await LocalTranscriber.shared.prepare()
     }
 
     static func transcribeSlice(audioURL: URL) async throws -> String {

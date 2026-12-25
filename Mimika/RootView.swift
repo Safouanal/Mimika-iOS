@@ -225,7 +225,7 @@ private struct ImportScreen: View {
         }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
-            Task {
+            Task { @MainActor in
                 do {
                     if let movie = try await item.loadTransferable(type: VideoTransfer.self) {
                         await model.importVideo(from: movie.url)
@@ -263,6 +263,8 @@ private struct PreviewScreen: View {
     @State private var player: AVPlayer?
 
     var body: some View {
+        let draft = model.draft
+        let people = Set((draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("preview.title"))
             if let player {
@@ -271,7 +273,7 @@ private struct PreviewScreen: View {
                     .frame(height: 280)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-            if let draft = model.draft {
+            if let draft {
                 Text(draft.fileName)
                     .font(.headline)
                     .lineLimit(2)
@@ -286,12 +288,9 @@ private struct PreviewScreen: View {
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
                 }
-            } else if let draft {
-                let people = Set(draft.segments.map(\.speaker).filter { !$0.isEmpty }).count
-                if people > 0 {
-                    Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
-                        .font(.subheadline.weight(.semibold))
-                }
+            } else if people > 0 {
+                Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
+                    .font(.subheadline.weight(.semibold))
             }
             PrimaryButton(title: model.text("preview.next")) { model.screen = .languages }
         }
@@ -308,6 +307,7 @@ private struct LanguagesScreen: View {
 
     var body: some View {
         @Bindable var model = model
+        let people = Set((model.draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("lang.title"))
             if let draft = model.draft {
@@ -325,7 +325,6 @@ private struct LanguagesScreen: View {
                         .foregroundStyle(Palette.muted)
                     QuietButton(title: model.text("inspect.retry")) { model.retryInspect() }
                 } else {
-                    let people = Set(draft.segments.map(\.speaker).filter { !$0.isEmpty }).count
                     Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.muted)
