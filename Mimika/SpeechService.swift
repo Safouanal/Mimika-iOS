@@ -198,7 +198,7 @@ private enum Transcriber26 {
 
     static func collect(_ transcriber: SpeechTranscriber) async throws -> String {
         var result = AttributedString()
-        for try await partial in transcriber.results {
+        for await partial in transcriber.results {
             if partial.isFinal {
                 result += partial.text
             }

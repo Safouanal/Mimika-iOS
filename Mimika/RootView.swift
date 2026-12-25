@@ -616,6 +616,7 @@ private struct ConfirmScreen: View {
         }
     }
 
+    @MainActor
     private func issueText(_ issue: PlanLogic.Issue) -> String {
         switch issue {
         case .consent: model.text("issue.consent")
@@ -694,6 +695,7 @@ private struct ProcessingScreen: View {
         }
     }
 
+    @MainActor
     private var title: String {
         switch model.job?.status {
         case .ready: model.text("proc.ready")
