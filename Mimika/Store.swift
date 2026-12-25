@@ -68,8 +68,8 @@ final class AppModel {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Mimika", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        L10n.language = appLanguage
         storeURL = base.appendingPathComponent("state.json")
+        L10n.language = appLanguage
         load()
         freeBytes = MediaService.availableVolumeBytes(at: base)
     }
