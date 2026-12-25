@@ -211,15 +211,11 @@ enum MediaService {
             let incoming = try monoSamples(clip.audio, sampleRate: sampleRate)
             guard !incoming.isEmpty else { continue }
             let begin = max(0, Int(clip.start * sampleRate))
-            let naturalEnd = min(total, begin + incoming.count)
-            let limit = clip.end > clip.start ? min(total, Int(clip.end * sampleRate)) : naturalEnd
-            if begin >= limit { continue }
-            let slot = limit - begin
-            let fitted = clip.end > clip.start ? stretch(incoming, to: slot) : incoming
-            let count = min(fitted.count, total - begin)
+            if begin >= total { continue }
+            let count = min(incoming.count, total - begin)
             for index in 0..<count {
                 let at = begin + index
-                let mixed = samples[at] + fitted[index]
+                let mixed = samples[at] + incoming[index]
                 samples[at] = max(-1, min(1, mixed))
             }
         }
@@ -247,155 +243,35 @@ enum MediaService {
         return output
     }
 
-    private static func stretch(_ samples: [Float], to count: Int) -> [Float] {
-        guard count > 1 else { return samples.isEmpty ? [] : [samples[0]] }
-        if samples.count == count { return samples }
-        if samples.count < 2 { return Array(repeating: samples.first ?? 0, count: count) }
-        var output = [Float](repeating: 0, count: count)
-        let scale = Float(samples.count - 1) / Float(count - 1)
-        for index in 0..<count {
-            let position = Float(index) * scale
-            let left = min(samples.count - 1, Int(position))
-            let right = min(samples.count - 1, left + 1)
-            let fraction = position - Float(left)
-            output[index] = samples[left] * (1 - fraction) + samples[right] * fraction
-        }
-        return output
-    }
-
-    static func mouthOpenings(in audio: URL) async -> [(start: Double, end: Double)] {
-        await Task.detached(priority: .userInitiated) {
-            (try? Self.detectOpenings(in: audio)) ?? []
-        }.value
-    }
-
-    static func openings(
-        _ all: [(start: Double, end: Double)],
-        from start: Double,
-        to end: Double
-    ) -> [(start: Double, end: Double)] {
-        all.compactMap { item in
-            let begin = max(start, item.start)
-            let finish = min(end, item.end)
-            return finish - begin >= 0.18 ? (start: begin, end: finish) : nil
-        }
-    }
-
-    static func split(audio: URL, weights: [Double]) async throws -> [URL] {
-        try await Task.detached(priority: .userInitiated) {
-            let samples = try monoSamples(audio, sampleRate: 24_000)
-            let total = weights.reduce(0, +)
-            guard total > 0, samples.count > 8, weights.count > 1 else { throw MediaError.exportFailed }
-            var urls: [URL] = []
-            var cursor = 0
-            for (index, weight) in weights.enumerated() {
-                if cursor >= samples.count { break }
-                let count = index == weights.count - 1
-                    ? samples.count - cursor
-                    : max(1, Int(Double(samples.count) * weight / total))
-                let finish = min(samples.count, cursor + count)
-                urls.append(try writeMono(Array(samples[cursor..<finish]), sampleRate: 24_000))
-                cursor = finish
-            }
-            return urls
-        }.value
-    }
-
-    private static func detectOpenings(in audio: URL) throws -> [(start: Double, end: Double)] {
-        let samples = try monoSamples(audio, sampleRate: 16_000)
-        let frame = 320
-        guard samples.count > frame * 20 else { return [] }
-        var energy: [Float] = []
-        energy.reserveCapacity(samples.count / frame)
-        var index = 0
-        while index + frame <= samples.count {
-            var sum: Float = 0
-            for offset in 0..<frame {
-                let sample = samples[index + offset]
-                sum += sample * sample
-            }
-            energy.append((sum / Float(frame)).squareRoot())
-            index += frame
-        }
-        let sorted = energy.sorted()
-        let noise = sorted[max(0, sorted.count / 5)]
-        let gate = max(0.006, noise * 2.4)
-        var regions: [(start: Double, end: Double)] = []
-        var open: Int?
-        var quiet = 0
-        let bridge = 10
-        for (frameIndex, value) in energy.enumerated() {
-            if value >= gate {
-                if open == nil { open = frameIndex }
-                quiet = 0
-            } else if open != nil {
-                quiet += 1
-                if quiet > bridge {
-                    let stop = frameIndex - quiet
-                    if let start = open, stop - start >= 9 {
-                        regions.append((Double(start) * 0.02, Double(stop) * 0.02))
-                    }
-                    open = nil
-                    quiet = 0
-                }
-            }
-        }
-        if let start = open, energy.count - start >= 9 {
-            regions.append((Double(start) * 0.02, Double(energy.count) * 0.02))
-        }
-        return regions
-    }
-
-    private static func writeMono(_ samples: [Float], sampleRate: Double) throws -> URL {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
-            throw MediaError.exportFailed
-        }
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-mouth-\(UUID().uuidString).caf")
-        let file = try AVAudioFile(forWriting: output, settings: format.settings)
-        let chunk = 24_000
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk)) else {
-            throw MediaError.exportFailed
-        }
-        var offset = 0
-        while offset < samples.count {
-            let count = min(chunk, samples.count - offset)
-            buffer.frameLength = AVAudioFrameCount(count)
-            if let channel = buffer.floatChannelData?[0] {
-                samples.withUnsafeBufferPointer { source in
-                    channel.update(from: source.baseAddress! + offset, count: count)
-                }
-            }
-            try file.write(from: buffer)
-            offset += count
-        }
-        return output
-    }
-
     private static func monoSamples(_ url: URL, sampleRate: Double) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         guard file.length > 0,
-              let dest = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
-              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+              let dest = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
             return []
         }
+        let source = file.processingFormat
+        guard let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(file.length)) else { return [] }
         try file.read(into: input)
-        guard let converter = AVAudioConverter(from: file.processingFormat, to: dest) else { return [] }
-        let ratio = sampleRate / file.processingFormat.sampleRate
-        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 64
+        if source.commonFormat == .pcmFormatFloat32, source.channelCount == 1, abs(source.sampleRate - sampleRate) < 1 {
+            guard let channel = input.floatChannelData?[0] else { return [] }
+            return Array(UnsafeBufferPointer(start: channel, count: Int(input.frameLength)))
+        }
+        guard let converter = AVAudioConverter(from: source, to: dest) else { return [] }
+        let ratio = sampleRate / source.sampleRate
+        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 1024
         guard let output = AVAudioPCMBuffer(pcmFormat: dest, frameCapacity: capacity) else { return [] }
-        var consumed = false
+        var sent = false
         var error: NSError?
         converter.convert(to: output, error: &error) { _, status in
-            if consumed {
-                status.pointee = .noDataNow
+            if sent {
+                status.pointee = .endOfStream
                 return nil
             }
-            consumed = true
+            sent = true
             status.pointee = .haveData
             return input
         }
-        if error != nil { return [] }
-        guard let channel = output.floatChannelData?[0] else { return [] }
+        guard error == nil, let channel = output.floatChannelData?[0], output.frameLength > 0 else { return [] }
         return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
     }
 }

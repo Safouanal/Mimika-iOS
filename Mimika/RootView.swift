@@ -265,6 +265,8 @@ private struct PreviewScreen: View {
     var body: some View {
         let draft = model.draft
         let people = Set((draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
+        let peopleLine = people > 1 ? model.text("inspect.found", people) : model.text("inspect.one")
+        let searching = model.text("preview.searching")
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("preview.title"))
             if let player {
@@ -284,12 +286,12 @@ private struct PreviewScreen: View {
             if model.analyzing {
                 HStack(spacing: 10) {
                     ProgressView().tint(Palette.violet)
-                    Text(model.statusLine.isEmpty ? model.text("preview.searching") : model.statusLine)
+                    Text(model.statusLine.isEmpty ? searching : model.statusLine)
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
                 }
             } else if people > 0 {
-                Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
+                Text(peopleLine)
                     .font(.subheadline.weight(.semibold))
             }
             PrimaryButton(title: model.text("preview.next")) { model.screen = .languages }
@@ -308,6 +310,8 @@ private struct LanguagesScreen: View {
     var body: some View {
         @Bindable var model = model
         let people = Set((model.draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
+        let peopleLine = people > 1 ? model.text("inspect.found", people) : model.text("inspect.one")
+        let failed = model.text("inspect.fail")
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("lang.title"))
             if let draft = model.draft {
@@ -320,12 +324,12 @@ private struct LanguagesScreen: View {
                         .font(.body)
                         .foregroundStyle(Palette.muted)
                 } else if draft.segments.isEmpty {
-                    Text(model.statusLine.isEmpty ? model.text("inspect.fail") : model.statusLine)
+                    Text(model.statusLine.isEmpty ? failed : model.statusLine)
                         .font(.body)
                         .foregroundStyle(Palette.muted)
                     QuietButton(title: model.text("inspect.retry")) { model.retryInspect() }
                 } else {
-                    Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
+                    Text(peopleLine)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.muted)
                     Text(model.text("lang.help"))

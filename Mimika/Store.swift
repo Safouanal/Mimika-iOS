@@ -705,7 +705,6 @@ final class AppModel {
                     detail(&job, "clone", text("job.voiceDone"))
 
                     try set(&job, "lips", "active")
-                    let openings = await MediaService.mouthOpenings(in: audio)
                     let canLock = spokenClips.contains { $0.line.end > $0.line.start + 0.2 }
                     var clips: [(start: Double, end: Double, audio: URL)] = []
                     var tail = 0.0
@@ -715,18 +714,7 @@ final class AppModel {
                             let line = text("job.lipsN", index + 1, spokenClips.count)
                             note(line)
                             detail(&job, "lips", line)
-                            let spans = MediaService.openings(openings, from: item.line.start, to: item.line.end)
-                            let covered = spans.reduce(0.0) { $0 + ($1.end - $1.start) }
-                            if spans.count >= 2, covered >= window * 0.35,
-                               let parts = try? await MediaService.split(audio: item.url, weights: spans.map { $0.end - $0.start }),
-                               parts.count == spans.count {
-                                for (span, part) in zip(spans, parts) {
-                                    clips.append((span.start, span.end, part))
-                                }
-                            } else {
-                                let fitted = (try? await MediaService.fit(audio: item.url, duration: window)) ?? item.url
-                                clips.append((item.line.start, item.line.end, fitted))
-                            }
+                            clips.append((item.line.start, item.line.end, item.url))
                             tail = max(tail, item.line.end)
                         } else {
                             let at = max(item.line.start, tail)
