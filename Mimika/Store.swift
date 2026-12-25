@@ -239,6 +239,7 @@ final class AppModel {
     }
 
     func noteInspect(_ line: String) {
+        inspectFeed.set(line)
         statusLine = line
         inspectStep = line
         if inspectLog.last?.hasSuffix(line) == true { return }
@@ -283,6 +284,7 @@ final class AppModel {
             var found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
             try Task.checkCancellation()
             try await inspectFeed.checkpoint()
+            inspectFeed.set("")
             let people = Array(Set(found.map(\.speaker))).sorted()
             if people.count > 1 {
                 noteInspect(text("inspect.found", people.count))
@@ -328,7 +330,10 @@ final class AppModel {
             if !decision.used {
                 noteInspect(text("apple.off"))
             } else {
-                if let count = decision.count {
+                let keptCount = Set(cards.map(\.speaker)).count
+                if let count = decision.count, count != keptCount {
+                    noteInspect(text("apple.keep", count, keptCount))
+                } else if let count = decision.count {
                     noteInspect(text("apple.people", count))
                 }
                 let pairs = SpeakerSplit.latestVoicePairs()

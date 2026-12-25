@@ -73,7 +73,61 @@ enum SpeechEngine {
     }
 
     static func transcribeSlice(audioURL: URL) async throws -> String {
-        try await LocalTranscriber.shared.transcribe(url: audioURL) { _ in }
+        try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask {
+                try await appleSlice(audioURL)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 12_000_000_000)
+                throw SpeechEngineError.empty
+            }
+            do {
+                let value = try await group.next() ?? ""
+                group.cancelAll()
+                return value
+            } catch {
+                group.cancelAll()
+                return ""
+            }
+        }
+    }
+
+    /// Short samples use Apple's on-device speech. The local Parakeet file is
+    /// large and, when the download is cut off, retries for minutes.
+    private static func appleSlice(_ url: URL) async throws -> String {
+        try await authorize()
+        for identifier in ["fr-FR", "en-US", "de-DE", "es-ES", "it-IT"] {
+            let locale = Locale(identifier: identifier)
+            guard let recognizer = SFSpeechRecognizer(locale: locale),
+                  recognizer.isAvailable,
+                  recognizer.supportsOnDeviceRecognition else { continue }
+            let request = SFSpeechURLRecognitionRequest(url: url)
+            request.shouldReportPartialResults = true
+            request.requiresOnDeviceRecognition = true
+            let gate = SpeechGate()
+            let text = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                    gate.arm(continuation)
+                    gate.task = recognizer.recognitionTask(with: request) { result, error in
+                        if let result {
+                            gate.latest = result.bestTranscription.formattedString
+                            if result.isFinal { gate.finish(.success(gate.latest)) }
+                            return
+                        }
+                        if gate.latest.isEmpty {
+                            gate.finish(.failure(error ?? SpeechEngineError.empty))
+                        } else {
+                            gate.finish(.success(gate.latest))
+                        }
+                    }
+                }
+            } onCancel: {
+                gate.cancel()
+            }
+            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        throw SpeechEngineError.empty
     }
 
     private static func authorize() async throws {
