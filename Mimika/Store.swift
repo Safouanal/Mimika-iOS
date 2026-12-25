@@ -332,19 +332,19 @@ final class AppModel {
                     noteInspect(text("apple.people", count))
                 }
                 let pairs = SpeakerSplit.latestVoicePairs()
-                let allowed = Set(pairs.filter { $0.2 >= 0.50 }.map { pairKey($0.0, $0.1) })
-                let accepted = decision.merges.filter { allowed.contains(pairKey($0.0, $0.1)) }
+                let allowed = Set(pairs.filter { $0.2 >= 0.50 }.map { Self.pairKey($0.0, $0.1) })
+                let accepted = decision.merges.filter { allowed.contains(Self.pairKey($0.0, $0.1)) }
                 if !accepted.isEmpty {
-                    let map = mergeMap(accepted)
+                    let map = Self.mergeMap(accepted)
                     found = found.map { turn in
                         var copy = turn
-                        copy.speaker = resolvedSpeaker(copy.speaker, map: map)
+                        copy.speaker = Self.resolvedSpeaker(copy.speaker, map: map)
                         return copy
                     }
                     for index in cards.indices {
-                        cards[index].speaker = resolvedSpeaker(cards[index].speaker, map: map)
+                        cards[index].speaker = Self.resolvedSpeaker(cards[index].speaker, map: map)
                     }
-                    cards = collapseSpeakers(cards)
+                    cards = Self.collapseSpeakers(cards)
                     noteInspect(text("apple.merged"))
                 }
             }
@@ -693,7 +693,6 @@ final class AppModel {
                 } else {
                     found = try await SpeakerSplit.separate(url: audio)
                 }
-                let speakerCount = Set(found.map(\.speaker)).count
                 if found.isEmpty {
                     detail(&job, "voices", text("job.voicesNone"))
                     try set(&job, "voices", "skipped")
