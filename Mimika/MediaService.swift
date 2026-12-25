@@ -211,12 +211,15 @@ enum MediaService {
             let incoming = try monoSamples(clip.audio, sampleRate: sampleRate)
             guard !incoming.isEmpty else { continue }
             let begin = max(0, Int(clip.start * sampleRate))
-            let limit = clip.end > clip.start ? min(total, Int(clip.end * sampleRate)) : min(total, begin + incoming.count)
+            let naturalEnd = min(total, begin + incoming.count)
+            let limit = clip.end > clip.start ? min(total, Int(clip.end * sampleRate)) : naturalEnd
             if begin >= limit { continue }
-            let count = min(incoming.count, limit - begin)
+            let slot = limit - begin
+            let fitted = clip.end > clip.start ? stretch(incoming, to: slot) : incoming
+            let count = min(fitted.count, total - begin)
             for index in 0..<count {
                 let at = begin + index
-                let mixed = samples[at] + incoming[index]
+                let mixed = samples[at] + fitted[index]
                 samples[at] = max(-1, min(1, mixed))
             }
         }
@@ -240,6 +243,22 @@ enum MediaService {
             }
             try file.write(from: buffer)
             offset += count
+        }
+        return output
+    }
+
+    private static func stretch(_ samples: [Float], to count: Int) -> [Float] {
+        guard count > 1 else { return samples.isEmpty ? [] : [samples[0]] }
+        if samples.count == count { return samples }
+        if samples.count < 2 { return Array(repeating: samples.first ?? 0, count: count) }
+        var output = [Float](repeating: 0, count: count)
+        let scale = Float(samples.count - 1) / Float(count - 1)
+        for index in 0..<count {
+            let position = Float(index) * scale
+            let left = min(samples.count - 1, Int(position))
+            let right = min(samples.count - 1, left + 1)
+            let fraction = position - Float(left)
+            output[index] = samples[left] * (1 - fraction) + samples[right] * fraction
         }
         return output
     }

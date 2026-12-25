@@ -618,10 +618,21 @@ final class AppModel {
                 let pieces = Self.speechPieces(cleaned)
                 let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
                 if timedLine {
-                    let slice = window / Double(max(1, pieces.count))
+                    let weights = pieces.map { Double(max(1, $0.count)) }
+                    let total = max(0.001, weights.reduce(0, +))
+                    let end = start + window
+                    var pieceStart = start
                     return pieces.enumerated().map { offset, piece in
-                        let pieceStart = start + Double(offset) * slice
-                        return SpokenLine(start: pieceStart, end: pieceStart + slice, text: piece, language: spokenLanguage, speaker: speaker)
+                        let pieceEnd = offset == pieces.count - 1 ? end : pieceStart + window * weights[offset] / total
+                        let line = SpokenLine(
+                            start: pieceStart,
+                            end: pieceEnd,
+                            text: piece,
+                            language: spokenLanguage,
+                            speaker: speaker
+                        )
+                        pieceStart = pieceEnd
+                        return line
                     }
                 }
                 return pieces.map { piece in
