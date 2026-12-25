@@ -196,18 +196,19 @@ enum SpeakerSplit {
 
     private static func modelConfiguration() -> MLModelConfiguration {
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuAndGPU
+        configuration.computeUnits = .all
+        configuration.allowLowPrecisionAccumulationOnGPU = true
         return configuration
     }
 
     private static func offline(url: URL, threshold: Double) async throws -> [Turn] {
         var config = OfflineDiarizerConfig(
             clusteringThreshold: threshold,
-            embeddingBatchSize: 8,
+            embeddingBatchSize: 16,
             minSegmentDuration: 0.35,
             exclusiveSegments: true
         )
-        config.segmentation.batchSize = 4
+        config.segmentation.batchSize = 16
         let manager = OfflineDiarizerManager(config: config)
         try await manager.prepareModels(configuration: modelConfiguration())
         let result = try await manager.process(url)

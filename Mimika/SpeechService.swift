@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreML
 import FluidAudio
 import Foundation
 import NaturalLanguage
@@ -337,7 +338,14 @@ private actor LocalTranscriber {
 
     private func ready() async throws -> AsrManager {
         if let manager { return manager }
-        let models = try await AsrModels.downloadAndLoad(version: .v3, encoderComputeUnits: .cpuAndGPU)
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .all
+        configuration.allowLowPrecisionAccumulationOnGPU = true
+        let models = try await AsrModels.downloadAndLoad(
+            configuration: configuration,
+            version: .v3,
+            encoderComputeUnits: .all
+        )
         let created = AsrManager()
         try await created.loadModels(models)
         manager = created

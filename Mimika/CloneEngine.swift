@@ -73,14 +73,27 @@ actor CloneEngine {
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
         if let existing = managers[language] { return existing }
-        let created = PocketTtsManager(
-            language: language,
-            precision: .int8,
-            placement: .gpu,
-            computeUnits: .avoidNeuralEngine
-        )
-        try await created.initialize()
-        managers[language] = created
-        return created
+        let attempts: [(PocketTtsModelPlacement, PocketTtsComputeUnits)] = [
+            (.aneState, .default),
+            (.ane, .default),
+            (.gpu, .default)
+        ]
+        var lastError: Error?
+        for (placement, units) in attempts {
+            let created = PocketTtsManager(
+                language: language,
+                precision: .fp16,
+                placement: placement,
+                computeUnits: units
+            )
+            do {
+                try await created.initialize()
+                managers[language] = created
+                return created
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? CloneEngineError.empty
     }
 }
