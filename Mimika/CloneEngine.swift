@@ -112,14 +112,7 @@ actor CloneEngine {
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
         if let existing = managers[language] { return existing }
         let attempts: [PocketTtsComputeUnits] = [
-            PocketTtsComputeUnits(
-                conditioner: .all,
-                flowLM: .all,
-                flowDecoder: .all,
-                mimiDecoder: .cpuOnly,
-                mimiEncoder: .cpuAndGPU
-            ),
-            .default
+            .avoidNeuralEngine
         ]
         var lastError: Error?
         for units in attempts {
