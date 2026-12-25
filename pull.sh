@@ -4,8 +4,7 @@
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 
-# Coupe le contrôle de source d'Xcode pour qu'il lâche le dépôt.
-# La clé dépend de la version ; on écrit celles qui existent.
+# Laisse le pull d'Xcode disponible. On ne coupe plus le contrôle de source.
 for key in \
   IDESourceControlEnableSourceControl \
   IDESourceControlEnableSourceControl_7_1 \
@@ -14,7 +13,7 @@ for key in \
   IDESourceControlEnableSourceControl_16_0 \
   IDESourceControlEnableSourceControl_26_0
 do
-  defaults write com.apple.dt.Xcode "$key" -bool NO 2>/dev/null || true
+  defaults write com.apple.dt.Xcode "$key" -bool YES 2>/dev/null || true
 done
 
 release_lock() {

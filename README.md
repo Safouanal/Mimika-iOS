@@ -18,7 +18,7 @@ Xcode verrouille Git, ce qui obligeait à le quitter avant chaque `git pull`. Un
 cd "$(find "$HOME" -name 'Mimika.xcodeproj' -maxdepth 5 -print -quit | xargs dirname)" && ./pull.sh
 ```
 
-Xcode peut rester ouvert. Quitte-le une seule fois après le premier passage : il arrête alors de reprendre le verrou. Le contrôle de source d’Xcode est désactivé (Réglages → Source Control) pour cette raison. Le terminal suffit pour récupérer le code.
+Xcode peut rester ouvert. Le script enlève seulement le verrou Git, il ne coupe plus le contrôle de source. Le pull depuis Xcode (Integrate) reste disponible. S’il a disparu, quitte Xcode une fois après ce script, puis rouvre-le.
 
 ## Ce que l’app fait
 
