@@ -610,21 +610,16 @@ final class AppModel {
                 if found.isEmpty {
                     detail(&job, "voices", text("job.voicesNone"))
                     try set(&job, "voices", "skipped")
-                } else if speakerCount >= 2 || transcript.isEmpty {
-                    var heard: [String] = []
-                    for (index, turn) in found.enumerated() {
-                        let line = text("job.turnN", turn.speaker, index + 1, found.count)
-                        note(line)
-                        detail(&job, "voices", line)
-                        let spoken: String
-                        if let slice = try? await MediaService.slice(audio: audio, start: turn.start, end: turn.end) {
-                            spoken = (try? await SpeechEngine.transcribeSlice(audioURL: slice)) ?? ""
-                        } else {
-                            spoken = ""
-                        }
-                        heard.append(spoken)
-                    }
-                    let built = Self.timedSegments(turns: found, texts: heard, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
+                } else if !transcript.isEmpty {
+                    let grouped = Dictionary(grouping: found, by: \.speaker)
+                    let weighted = grouped.keys.sorted().map { speaker in
+                        let owned = grouped[speaker] ?? []
+                        let begin = owned.map(\.start).min() ?? 0
+                        let spoken = owned.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+                        return SpeakerSplit.Turn(speaker: speaker, start: begin, end: begin + max(0.4, spoken))
+                    }.sorted { $0.start < $1.start }
+                    let parts = SpeakerSplit.apportion(transcript, across: weighted)
+                    let built = Self.timedSegments(turns: weighted, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
                     if built.isEmpty {
                         note(text("job.turnEmpty"))
                         detail(&job, "voices", text("job.turnEmpty"))
@@ -637,8 +632,17 @@ final class AppModel {
                         try set(&job, "voices", "done")
                     }
                 } else {
-                    let parts = SpeakerSplit.apportion(transcript, across: found)
-                    let built = Self.timedSegments(turns: found, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
+                    var heard: [String] = []
+                    for turn in found {
+                        let spoken: String
+                        if let slice = try? await MediaService.slice(audio: audio, start: turn.start, end: turn.end) {
+                            spoken = (try? await SpeechEngine.transcribeSlice(audioURL: slice)) ?? ""
+                        } else {
+                            spoken = ""
+                        }
+                        heard.append(spoken)
+                    }
+                    let built = Self.timedSegments(turns: found, texts: heard, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
                     if built.isEmpty {
                         detail(&job, "voices", text("job.voicesNone"))
                         try set(&job, "voices", "skipped")
@@ -646,7 +650,7 @@ final class AppModel {
                         draft.segments = built
                         timed = true
                         self.draft = draft
-                        detail(&job, "voices", text("job.voicesOne"))
+                        detail(&job, "voices", text("job.voicesN", Set(built.map(\.speaker)).count))
                         try set(&job, "voices", "done")
                     }
                 }
@@ -730,26 +734,9 @@ final class AppModel {
                 guard !cleaned.isEmpty else { return [SpokenLine]() }
                 let pieces = Self.speechPieces(cleaned)
                 let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
-                if timedLine {
-                    let weights = pieces.map { Double(max(1, $0.count)) }
-                    let total = max(0.001, weights.reduce(0, +))
-                    let end = start + window
-                    var pieceStart = start
-                    return pieces.enumerated().map { offset, piece in
-                        let pieceEnd = offset == pieces.count - 1 ? end : pieceStart + window * weights[offset] / total
-                        let line = SpokenLine(
-                            start: pieceStart,
-                            end: pieceEnd,
-                            text: piece,
-                            language: spokenLanguage,
-                            speaker: speaker
-                        )
-                        pieceStart = pieceEnd
-                        return line
-                    }
-                }
+                let anchor = segment.end > segment.start ? segment.start : start
                 return pieces.map { piece in
-                    SpokenLine(start: start, end: 0, text: piece, language: spokenLanguage, speaker: speaker)
+                    SpokenLine(start: anchor, end: 0, text: piece, language: spokenLanguage, speaker: speaker)
                 }
             }
             if lines.isEmpty {

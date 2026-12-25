@@ -115,17 +115,17 @@ enum MediaService {
         guard let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw MediaError.exportFailed
         }
-        let seconds = max(0.1, CMTimeGetSeconds(duration))
-        let bed = try await Task.detached(priority: .userInitiated) {
-            try Self.timeline(clips: clips, duration: seconds)
-        }.value
-        let speech = AVURLAsset(url: bed)
-        guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else {
-            throw MediaError.exportFailed
+        for clip in clips.sorted(by: { $0.start < $1.start }) {
+            let speech = AVURLAsset(url: clip.audio)
+            guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else { continue }
+            let speechDuration = try await speech.load(.duration)
+            let at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
+            let room = CMTimeSubtract(duration, at)
+            guard CMTimeCompare(room, CMTime(seconds: 0.05, preferredTimescale: 600)) > 0,
+                  CMTimeCompare(speechDuration, .zero) > 0 else { continue }
+            let inserted = CMTimeMinimum(speechDuration, room)
+            try voice.insertTimeRange(CMTimeRange(start: .zero, duration: inserted), of: speechTrack, at: at)
         }
-        let speechDuration = try await speech.load(.duration)
-        let placed = CMTimeMinimum(duration, speechDuration)
-        try voice.insertTimeRange(CMTimeRange(start: .zero, duration: placed), of: speechTrack, at: .zero)
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
         let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
         var lastError = L10n.t("media.exportDub")
@@ -203,75 +203,4 @@ enum MediaService {
         return wrote ? output : audio
     }
 
-    private static func timeline(clips: [(start: Double, end: Double, audio: URL)], duration: Double) throws -> URL {
-        let sampleRate = 24_000.0
-        let total = max(1, Int(duration * sampleRate))
-        var samples = [Float](repeating: 0, count: total)
-        for clip in clips {
-            let incoming = try monoSamples(clip.audio, sampleRate: sampleRate)
-            guard !incoming.isEmpty else { continue }
-            let begin = max(0, Int(clip.start * sampleRate))
-            if begin >= total { continue }
-            let count = min(incoming.count, total - begin)
-            for index in 0..<count {
-                let at = begin + index
-                let mixed = samples[at] + incoming[index]
-                samples[at] = max(-1, min(1, mixed))
-            }
-        }
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
-            throw MediaError.exportFailed
-        }
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-bed-\(UUID().uuidString).caf")
-        let file = try AVAudioFile(forWriting: output, settings: format.settings)
-        let chunk = 24_000
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk)) else {
-            throw MediaError.exportFailed
-        }
-        var offset = 0
-        while offset < samples.count {
-            let count = min(chunk, samples.count - offset)
-            buffer.frameLength = AVAudioFrameCount(count)
-            if let channel = buffer.floatChannelData?[0] {
-                samples.withUnsafeBufferPointer { source in
-                    channel.update(from: source.baseAddress! + offset, count: count)
-                }
-            }
-            try file.write(from: buffer)
-            offset += count
-        }
-        return output
-    }
-
-    private static func monoSamples(_ url: URL, sampleRate: Double) throws -> [Float] {
-        let file = try AVAudioFile(forReading: url)
-        guard file.length > 0,
-              let dest = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
-            return []
-        }
-        let source = file.processingFormat
-        guard let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(file.length)) else { return [] }
-        try file.read(into: input)
-        if source.commonFormat == .pcmFormatFloat32, source.channelCount == 1, abs(source.sampleRate - sampleRate) < 1 {
-            guard let channel = input.floatChannelData?[0] else { return [] }
-            return Array(UnsafeBufferPointer(start: channel, count: Int(input.frameLength)))
-        }
-        guard let converter = AVAudioConverter(from: source, to: dest) else { return [] }
-        let ratio = sampleRate / source.sampleRate
-        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 1024
-        guard let output = AVAudioPCMBuffer(pcmFormat: dest, frameCapacity: capacity) else { return [] }
-        var sent = false
-        var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
-            if sent {
-                status.pointee = .endOfStream
-                return nil
-            }
-            sent = true
-            status.pointee = .haveData
-            return input
-        }
-        guard error == nil, let channel = output.floatChannelData?[0], output.frameLength > 0 else { return [] }
-        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
-    }
 }
