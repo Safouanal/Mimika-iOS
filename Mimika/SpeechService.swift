@@ -211,7 +211,8 @@ private enum Transcriber26 {
     static func collect(_ transcriber: SpeechTranscriber) async -> (text: String, phrases: [SpeechEngine.TimedPhrase]) {
         var result = AttributedString()
         var phrases: [SpeechEngine.TimedPhrase] = []
-        for await partial in transcriber.results {
+        do {
+            for try await partial in transcriber.results {
             guard partial.isFinal else { continue }
             result += partial.text
             var timed = 0
@@ -233,6 +234,9 @@ private enum Transcriber26 {
                     phrases.append(SpeechEngine.TimedPhrase(text: piece, start: start, end: end))
                 }
             }
+            }
+        } catch {
+            return (String(result.characters), phrases)
         }
         return (String(result.characters), phrases)
     }
