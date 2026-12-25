@@ -117,7 +117,7 @@ actor CloneEngine {
                 flowLM: .all,
                 flowDecoder: .all,
                 mimiDecoder: .cpuOnly,
-                mimiEncoder: .all
+                mimiEncoder: .cpuAndGPU
             ),
             .default
         ]
