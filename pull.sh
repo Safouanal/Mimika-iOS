@@ -18,18 +18,21 @@ done
 
 release_lock() {
   local lock=".git/index.lock"
-  [[ -e "$lock" ]] || return 0
-  local pids comm
-  pids="$(lsof -t "$lock" 2>/dev/null || true)"
-  for pid in $pids; do
-    comm="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-    case "$comm" in
-      *Xcode.app/Contents/MacOS/Xcode*) ;;
-      *git*|*Git*) kill "$pid" 2>/dev/null || true ;;
-    esac
-  done
-  sleep 0.3
-  rm -f "$lock"
+  if [[ -e "$lock" ]]; then
+    local pids comm
+    pids="$(lsof -t "$lock" 2>/dev/null || true)"
+    for pid in $pids; do
+      comm="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+      case "$comm" in
+        *Xcode.app/Contents/MacOS/Xcode*) ;;
+        *git*|*Git*) kill "$pid" 2>/dev/null || true ;;
+      esac
+    done
+    sleep 0.3
+    rm -f "$lock"
+  fi
+  # Xcode laisse parfois FETCH_HEAD dans un deadlock (« Resource deadlock avoided »).
+  rm -f .git/FETCH_HEAD .git/HEAD.lock .git/ORIG_HEAD.lock 2>/dev/null || true
 }
 
 release_lock
