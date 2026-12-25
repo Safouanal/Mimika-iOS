@@ -1164,8 +1164,9 @@ final class AppModel {
         for (turn, raw) in zip(turns, texts) {
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { continue }
-            let source = previous.first { $0.speaker == turn.speaker }?.language
-                ?? LanguageSplit.code(of: cleaned)
+            let detected = LanguageSplit.code(of: cleaned)
+            let source = detected
+                ?? previous.first { $0.speaker == turn.speaker }?.language
                 ?? fallback
             let destination = previous.first { $0.speaker == turn.speaker }?.destination
                 ?? dubDestination(source: source, previous: previous)

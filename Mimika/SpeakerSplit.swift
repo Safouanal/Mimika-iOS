@@ -44,16 +44,8 @@ enum SpeakerSplit {
             try await feed?.checkpoint()
             feed?.set(L10n.t("inspect.cluster"))
             let clustered = cluster(embedded)
-            if Set(clustered.map(\.speaker)).count >= 2 {
-                return clustered
-            }
-            feed?.set(L10n.t("inspect.backup"))
-            if let backup = try? await offline(url: url, threshold: 0.28),
-               Set(backup.map(\.speaker)).count > Set(clustered.map(\.speaker)).count {
-                return backup
-            }
             if !clustered.isEmpty { return clustered }
-            return (try? await offline(url: url, threshold: 0.4)) ?? []
+            return (try? await offline(url: url, threshold: 0.55)) ?? []
         }.value
     }
 
@@ -126,48 +118,53 @@ enum SpeakerSplit {
 
     private static func cluster(_ items: [(Turn, [Float])]) -> [Turn] {
         guard !items.isEmpty else { return [] }
-        var groups: [[Int]] = []
-        var centers: [[Float]] = []
-        for (index, item) in items.enumerated() {
-            let match = centers.enumerated().max { cosine($0.element, item.1) < cosine($1.element, item.1) }
-            if let match, cosine(match.element, item.1) >= 0.72 {
-                groups[match.offset].append(index)
-                centers[match.offset] = mean(groups[match.offset].map { items[$0].1 })
-            } else {
-                groups.append([index])
-                centers.append(item.1)
+        var groups: [[Int]] = items.indices.map { [$0] }
+        var centers: [[Float]] = items.map(\.1)
+        let join: Float = 0.58
+        while groups.count > 1 {
+            var bestI = 0
+            var bestJ = 1
+            var bestScore: Float = -1
+            for left in groups.indices {
+                for right in (left + 1)..<groups.count {
+                    let score = cosine(centers[left], centers[right])
+                    if score > bestScore {
+                        bestScore = score
+                        bestI = left
+                        bestJ = right
+                    }
+                }
             }
+            guard bestScore >= join else { break }
+            groups[bestI].append(contentsOf: groups[bestJ])
+            centers[bestI] = mean(groups[bestI].map { items[$0].1 })
+            groups.remove(at: bestJ)
+            centers.remove(at: bestJ)
         }
-        if groups.count == 1, items.count >= 2 {
-            var lowest: Float = 1
-            var pair = (0, 1)
-            for left in items.indices {
-                for right in items.indices where right > left {
-                    let score = cosine(items[left].1, items[right].1)
-                    if score < lowest {
-                        lowest = score
-                        pair = (left, right)
-                    }
+        var passes = 0
+        while groups.count > 1, passes < 6 {
+            passes += 1
+            let durations = groups.map { group in
+                group.reduce(0.0) { $0 + (items[$1].0.end - items[$1].0.start) }
+            }
+            guard let short = durations.enumerated().min(by: { $0.element < $1.element })?.offset,
+                  durations[short] < 1.6 else { break }
+            var nearest = short == 0 ? 1 : 0
+            var nearestScore: Float = -1
+            for other in groups.indices where other != short {
+                let score = cosine(centers[short], centers[other])
+                if score > nearestScore {
+                    nearestScore = score
+                    nearest = other
                 }
             }
-            if lowest < 0.62 {
-                var seeds = [pair.0, pair.1]
-                if items.count >= 4 {
-                    let third = items.indices.max { index, other in
-                        min(cosine(items[index].1, items[seeds[0]].1), cosine(items[index].1, items[seeds[1]].1))
-                            > min(cosine(items[other].1, items[seeds[0]].1), cosine(items[other].1, items[seeds[1]].1))
-                    }
-                    if let third, min(cosine(items[third].1, items[seeds[0]].1), cosine(items[third].1, items[seeds[1]].1)) < 0.55 {
-                        seeds.append(third)
-                    }
-                }
-                groups = Array(repeating: [], count: seeds.count)
-                for index in items.indices {
-                    let best = seeds.enumerated().max { cosine(items[$0.element].1, items[index].1) < cosine(items[$1.element].1, items[index].1) }
-                    groups[best?.offset ?? 0].append(index)
-                }
-                groups.removeAll { $0.isEmpty }
-            }
+            if nearestScore < 0.45, durations[short] >= 0.9 { break }
+            let target = min(short, nearest)
+            let source = max(short, nearest)
+            groups[target].append(contentsOf: groups[source])
+            centers[target] = mean(groups[target].map { items[$0].1 })
+            groups.remove(at: source)
+            centers.remove(at: source)
         }
         var labeled: [Turn] = []
         for (offset, group) in groups.enumerated() {
@@ -264,7 +261,7 @@ enum SpeakerSplit {
             let top = Set(totals.sorted { $0.value > $1.value }.prefix(6).map(\.key))
             collapsed = collapsed.filter { top.contains($0.speaker) }
         } else if speakers.count > 1 {
-            let kept = Set(totals.filter { $0.value >= 0.7 }.keys)
+            let kept = Set(totals.filter { $0.value >= 1.8 }.keys)
             if !kept.isEmpty {
                 collapsed = collapsed.filter { kept.contains($0.speaker) }
             }
