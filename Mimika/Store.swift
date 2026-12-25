@@ -280,7 +280,7 @@ final class AppModel {
             audioURL = audio
             try await inspectFeed.checkpoint()
             noteInspect(text("inspect.people"))
-            let found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
+            var found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
             try Task.checkCancellation()
             try await inspectFeed.checkpoint()
             let people = Array(Set(found.map(\.speaker))).sorted()
@@ -318,6 +318,36 @@ final class AppModel {
             }
             let shares = PlanLogic.rescale(cards.map(\.share))
             for index in cards.indices { cards[index].share = shares.indices.contains(index) ? shares[index] : 0 }
+            noteInspect(text("apple.voices"))
+            let summaries = cards.map { card in
+                let passages = found.filter { $0.speaker == card.speaker }.count
+                let seconds = found.filter { $0.speaker == card.speaker }.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+                return (id: card.speaker, seconds: seconds, passages: passages, excerpt: card.text)
+            }
+            let decision = await AppleReview.reviewVoices(people: summaries, pairs: SpeakerSplit.latestVoicePairs())
+            if !decision.used {
+                noteInspect(text("apple.off"))
+            } else {
+                if let count = decision.count {
+                    noteInspect(text("apple.people", count))
+                }
+                let pairs = SpeakerSplit.latestVoicePairs()
+                let allowed = Set(pairs.filter { $0.2 >= 0.50 }.map { pairKey($0.0, $0.1) })
+                let accepted = decision.merges.filter { allowed.contains(pairKey($0.0, $0.1)) }
+                if !accepted.isEmpty {
+                    let map = mergeMap(accepted)
+                    found = found.map { turn in
+                        var copy = turn
+                        copy.speaker = resolvedSpeaker(copy.speaker, map: map)
+                        return copy
+                    }
+                    for index in cards.indices {
+                        cards[index].speaker = resolvedSpeaker(cards[index].speaker, map: map)
+                    }
+                    cards = collapseSpeakers(cards)
+                    noteInspect(text("apple.merged"))
+                }
+            }
             guard var draft else { return }
             draft.turns = found.map { SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end) }
             draft.segments = cards
@@ -871,6 +901,7 @@ final class AppModel {
                     try set(&job, "lips", "active")
                     let canLock = spokenClips.contains { $0.line.end > $0.line.start + 0.2 }
                     var clips: [(start: Double, end: Double, audio: URL)] = []
+                    var proposals: [(start: Double, audio: URL, fallbackStart: Double, fallbackAudio: URL, window: Double)] = []
                     var tail = 0.0
                     for (index, item) in spokenClips.enumerated() {
                         let window = item.line.end - item.line.start
@@ -884,7 +915,7 @@ final class AppModel {
                                 windowEnd: item.line.end,
                                 take: item.url
                             )
-                            clips.append((aligned.start, item.line.end, aligned.url))
+                            proposals.append((aligned.start, aligned.url, item.line.start, item.url, window))
                             tail = max(tail, item.line.end)
                         } else {
                             let at = max(item.line.start, tail)
@@ -893,8 +924,42 @@ final class AppModel {
                             tail = at + max(0.2, seconds.isFinite ? seconds : 0.2)
                         }
                     }
+                    if !proposals.isEmpty {
+                        detail(&job, "lips", text("apple.sync"))
+                        var syncLines: [AppleReview.SyncLine] = []
+                        for (index, proposal) in proposals.enumerated() {
+                            let seconds = CMTimeGetSeconds(try await AVURLAsset(url: proposal.audio).load(.duration))
+                            let dubbed = seconds.isFinite ? seconds : proposal.window
+                            syncLines.append(AppleReview.SyncLine(
+                                id: index,
+                                original: proposal.window,
+                                dubbed: dubbed,
+                                shift: proposal.start - proposal.fallbackStart
+                            ))
+                        }
+                        let resets = await AppleReview.resetSync(syncLines)
+                        let suspicious = Set(syncLines.filter { line in
+                            let ratio = line.original > 0.2 ? line.dubbed / line.original : 1
+                            return abs(line.shift) > 0.35 || ratio < 0.7 || ratio > 1.4
+                        }.map(\.id))
+                        var moved = 0
+                        for (index, proposal) in proposals.enumerated() {
+                            if resets.contains(index), suspicious.contains(index) {
+                                clips.append((proposal.fallbackStart, 0, proposal.fallbackAudio))
+                                moved += 1
+                            } else {
+                                clips.append((proposal.start, 0, proposal.audio))
+                            }
+                        }
+                        if moved > 0 {
+                            detail(&job, "lips", text("apple.reset", moved))
+                        } else if !AppleReview.isReady {
+                            detail(&job, "lips", text("apple.off"))
+                        } else {
+                            detail(&job, "lips", text("job.lipsDone"))
+                        }
+                    }
                     if canLock {
-                        detail(&job, "lips", text("job.lipsDone"))
                         try set(&job, "lips", "done")
                     } else {
                         detail(&job, "lips", text("job.lipsSkip"))
@@ -967,6 +1032,7 @@ final class AppModel {
         }
         translationError = nil
         var translated = 0
+        var reviews: [AppleReview.TranslationLine] = []
         for (_, indexes) in groups {
             let source = draft.segments[indexes[0]].language
             guard case .language(let target) = draft.segments[indexes[0]].effectiveDestination(), target != source else { continue }
@@ -999,8 +1065,35 @@ final class AppModel {
                 rebuilt[piece.index, default: []].append(text)
             }
             for (index, parts) in rebuilt {
-                draft.segments[index].text = parts.joined(separator: " ")
+                let translatedText = parts.joined(separator: " ")
+                let sourceName = draft.segments[index].language.rawValue
+                let targetName: String
+                if case .language(let code) = draft.segments[index].effectiveDestination() {
+                    targetName = code.rawValue
+                } else {
+                    targetName = sourceName
+                }
+                reviews.append(AppleReview.TranslationLine(
+                    id: index,
+                    source: draft.segments[index].text,
+                    translation: translatedText,
+                    from: sourceName,
+                    to: targetName
+                ))
+                draft.segments[index].text = translatedText
                 translated += 1
+            }
+        }
+        var corrected = 0
+        if translated > 0 {
+            detail(&job, "translate", text("apple.translate"))
+            let fixes = await AppleReview.fixTranslations(reviews)
+            for (index, text) in fixes where draft.segments.indices.contains(index) {
+                draft.segments[index].text = text
+                corrected += 1
+            }
+            if fixes.isEmpty && !AppleReview.isReady {
+                detail(&job, "translate", text("apple.off"))
             }
         }
         if translated == 0 {
@@ -1008,7 +1101,11 @@ final class AppModel {
             try set(&job, "translate", "skipped")
             return false
         }
-        detail(&job, "translate", text("job.translated"))
+        if corrected > 0 {
+            detail(&job, "translate", text("apple.fixed"))
+        } else if AppleReview.isReady {
+            detail(&job, "translate", text("job.translated"))
+        }
         try set(&job, "translate", "done")
         return true
     }
@@ -1075,6 +1172,48 @@ final class AppModel {
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    private static func pairKey(_ left: String, _ right: String) -> String {
+        left < right ? "\(left)|\(right)" : "\(right)|\(left)"
+    }
+
+    private static func mergeMap(_ pairs: [(String, String)]) -> [String: String] {
+        var map: [String: String] = [:]
+        for pair in pairs {
+            let keep = pair.0 < pair.1 ? pair.0 : pair.1
+            let drop = pair.0 < pair.1 ? pair.1 : pair.0
+            map[drop] = map[keep] ?? keep
+            map[keep] = map[keep] ?? keep
+        }
+        return map
+    }
+
+    private static func resolvedSpeaker(_ speaker: String, map: [String: String]) -> String {
+        var current = speaker
+        var guardCount = 0
+        while let next = map[current], next != current, guardCount < 6 {
+            current = next
+            guardCount += 1
+        }
+        return current
+    }
+
+    private static func collapseSpeakers(_ cards: [Segment]) -> [Segment] {
+        var order: [String] = []
+        var grouped: [String: [Segment]] = [:]
+        for card in cards {
+            if grouped[card.speaker] == nil { order.append(card.speaker) }
+            grouped[card.speaker, default: []].append(card)
+        }
+        return order.compactMap { speaker in
+            guard var card = grouped[speaker]?.max(by: { $0.text.count < $1.text.count }) else { return nil }
+            let all = grouped[speaker] ?? []
+            card.start = all.map(\.start).min() ?? card.start
+            card.end = all.map(\.end).max() ?? card.end
+            card.share = all.reduce(0) { $0 + $1.share }
+            return card
+        }
     }
 
     static func dubDestination(source: LangCode, previous: [Segment]) -> Destination {

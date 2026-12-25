@@ -9,6 +9,15 @@ enum SpeakerSplit {
         var end: Double
     }
 
+    private static let pairLock = NSLock()
+    private static var pairSnapshot: [(String, String, Float)] = []
+
+    static func latestVoicePairs() -> [(String, String, Float)] {
+        pairLock.lock()
+        defer { pairLock.unlock() }
+        return pairSnapshot
+    }
+
     static func prepareModels() async {
         _ = try? await DiarizerModels.downloadIfNeeded(configuration: modelConfiguration())
     }
@@ -71,6 +80,7 @@ enum SpeakerSplit {
                 }
                 labeled.append(Turn(speaker: speaker, start: region.start, end: region.end))
             }
+            publishPairs(centers)
             let isolated = merged(labeled.map {
                 TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
             })
@@ -237,6 +247,18 @@ enum SpeakerSplit {
             }
         }
         return worst
+    }
+
+    private static func publishPairs(_ centers: [(speaker: String, center: [Float])]) {
+        var pairs: [(String, String, Float)] = []
+        for left in centers.indices {
+            for right in centers.indices where right > left {
+                pairs.append((centers[left].speaker, centers[right].speaker, cosine(centers[left].center, centers[right].center)))
+            }
+        }
+        pairLock.lock()
+        pairSnapshot = pairs.sorted { $0.2 > $1.2 }
+        pairLock.unlock()
     }
 
     private static func cosine(_ left: [Float], _ right: [Float]) -> Float {
