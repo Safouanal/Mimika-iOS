@@ -334,9 +334,9 @@ final class AppModel {
 
     func refreshLanguages() async {
         let availability = LanguageAvailability()
-        var ready = Set<LangCode>()
-        var offered = Set<LangCode>()
-        for code in LangCode.allCases {
+        var ready: Set<LangCode> = [.fr]
+        var offered: Set<LangCode> = [.fr]
+        for code in LangCode.allCases where code != .fr {
             let status = await availability.status(
                 from: Locale.Language(identifier: "fr"),
                 to: Locale.Language(identifier: code.rawValue)
@@ -356,11 +356,18 @@ final class AppModel {
     }
 
     func downloadLanguage(_ code: LangCode, from source: LangCode) {
+        let origin = source == code ? (code == .en ? LangCode.fr : LangCode.en) : source
+        guard origin != code else {
+            readyLanguages.insert(code)
+            include(code)
+            statusLine = text("lang.ready", code.displayName(in: appLanguage))
+            return
+        }
         downloadingLanguage = code
         statusLine = text("lang.downloading", code.displayName(in: appLanguage))
         guard #available(iOS 18, *) else { return }
         var config = TranslationSession.Configuration(
-            source: Locale.Language(identifier: source.rawValue),
+            source: Locale.Language(identifier: origin.rawValue),
             target: Locale.Language(identifier: code.rawValue)
         )
         if translationConfig?.source == config.source && translationConfig?.target == config.target {
@@ -949,7 +956,7 @@ final class AppModel {
         var translated = 0
         for (_, indexes) in groups {
             let source = draft.segments[indexes[0]].language
-            guard case .language(let target) = draft.segments[indexes[0]].effectiveDestination() else { continue }
+            guard case .language(let target) = draft.segments[indexes[0]].effectiveDestination(), target != source else { continue }
             let availability = LanguageAvailability()
             let from = Locale.Language(identifier: source.rawValue)
             let to = Locale.Language(identifier: target.rawValue)
