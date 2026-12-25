@@ -20,6 +20,7 @@ struct RootView: View {
                     case .home: HomeScreen()
                     case .packs: PacksScreen()
                     case .importMedia: ImportScreen()
+                    case .preview: PreviewScreen()
                     case .languages: LanguagesScreen()
                     case .confirm: ConfirmScreen()
                     case .processing: ProcessingScreen()
@@ -76,10 +77,11 @@ struct RootView: View {
         switch model.screen {
         case .privacy: model.screen = .welcome
         case .importMedia: model.screen = .home
-        case .packs: model.screen = .settings
-        case .languages:
+        case .preview:
             model.cancelInspect()
             model.screen = .importMedia
+        case .packs: model.screen = .settings
+        case .languages: model.screen = .preview
         case .confirm: model.screen = .languages
         case .processing, .result: model.screen = .home
         case .compare: model.screen = .result
@@ -253,6 +255,51 @@ private struct VideoTransfer: Transferable {
             try FileManager.default.copyItem(at: received.file, to: dest)
             return Self(url: dest)
         }
+    }
+}
+
+private struct PreviewScreen: View {
+    @Environment(AppModel.self) private var model
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ScreenTitle(text: model.text("preview.title"))
+            if let player {
+                VideoPlayer(player: player)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 280)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            if let draft = model.draft {
+                Text(draft.fileName)
+                    .font(.headline)
+                    .lineLimit(2)
+                Text(model.text("preview.duration", PlanLogic.formatDuration(draft.duration)))
+                    .font(.body)
+                    .foregroundStyle(Palette.muted)
+            }
+            if model.analyzing {
+                HStack(spacing: 10) {
+                    ProgressView().tint(Palette.violet)
+                    Text(model.statusLine.isEmpty ? model.text("preview.searching") : model.statusLine)
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                }
+            } else if let draft {
+                let people = Set(draft.segments.map(\.speaker).filter { !$0.isEmpty }).count
+                if people > 0 {
+                    Text(people > 1 ? model.text("inspect.found", people) : model.text("inspect.one"))
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            PrimaryButton(title: model.text("preview.next")) { model.screen = .languages }
+        }
+        .onAppear {
+            guard player == nil, let url = model.videoURL else { return }
+            player = AVPlayer(url: url)
+        }
+        .onDisappear { player?.pause() }
     }
 }
 

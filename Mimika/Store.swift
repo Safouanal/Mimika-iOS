@@ -5,7 +5,7 @@ import Translation
 import UserNotifications
 
 enum AppScreen: String, Codable {
-    case welcome, privacy, home, packs, importMedia, languages, confirm, processing, result, compare, settings, profiles
+    case welcome, privacy, home, packs, importMedia, preview, languages, confirm, processing, result, compare, settings, profiles
 }
 
 enum JobStatus: String, Codable {
@@ -154,7 +154,7 @@ final class AppModel {
                 profileLabel: ""
             )
             statusLine = text("inspect.people")
-            screen = .languages
+            screen = .preview
             save()
             let video = dest
             inspectTask?.cancel()
