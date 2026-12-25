@@ -33,7 +33,7 @@ actor CloneEngine {
     func referenceClip(from audio: URL) async throws -> URL {
         let asset = AVURLAsset(url: audio)
         let duration = try await asset.load(.duration)
-        let seconds = min(12, max(1, CMTimeGetSeconds(duration)))
+        let seconds = min(18, max(1, CMTimeGetSeconds(duration)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-ref-\(UUID().uuidString).m4a")
         if FileManager.default.fileExists(atPath: output.path) {
             try FileManager.default.removeItem(at: output)

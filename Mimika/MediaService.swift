@@ -95,6 +95,28 @@ enum MediaService {
         return output
     }
 
+    static func join(urls: [URL]) async throws -> URL {
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw MediaError.exportFailed
+        }
+        var cursor = CMTime.zero
+        for url in urls {
+            let asset = AVURLAsset(url: url)
+            guard let source = try await asset.loadTracks(withMediaType: .audio).first else { continue }
+            let duration = try await asset.load(.duration)
+            try track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: cursor)
+            cursor = CMTimeAdd(cursor, duration)
+        }
+        guard cursor.seconds > 0.4 else { throw MediaError.exportFailed }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-voice-\(UUID().uuidString).m4a")
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
+            throw MediaError.exportFailed
+        }
+        try await session.export(to: output, as: .m4a)
+        return output
+    }
+
     static func fit(audio: URL, duration: Double) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             try Self.renderFit(audio: audio, duration: duration)

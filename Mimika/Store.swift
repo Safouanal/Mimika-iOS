@@ -835,13 +835,26 @@ final class AppModel {
                     var references: [String: URL] = [:]
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     for speaker in speakers {
-                        let span = draft.segments
-                            .filter { ($0.speaker.isEmpty ? "1" : $0.speaker) == speaker && $0.end > $0.start }
-                            .max { ($0.end - $0.start) < ($1.end - $1.start) }
+                        let owned = draft.turns
+                            .filter { $0.speaker == speaker && $0.end - $0.start >= 0.7 }
+                            .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+                        var pieces: [URL] = []
+                        var heard = 0.0
+                        for turn in owned {
+                            if heard >= 16 || pieces.count >= 4 { break }
+                            let length = min(7, turn.end - turn.start)
+                            let middle = (turn.start + turn.end) / 2
+                            let begin = max(turn.start, middle - length / 2)
+                            let finish = min(turn.end, begin + length)
+                            guard let clip = try? await MediaService.slice(audio: audio, start: begin, end: finish) else { continue }
+                            pieces.append(clip)
+                            heard += finish - begin
+                        }
                         let source: URL
-                        if let span {
-                            let clipEnd = min(span.end, span.start + 12)
-                            source = (try? await MediaService.slice(audio: audio, start: span.start, end: clipEnd)) ?? audio
+                        if pieces.count > 1, let joined = try? await MediaService.join(urls: pieces) {
+                            source = joined
+                        } else if let first = pieces.first {
+                            source = first
                         } else {
                             source = audio
                         }
@@ -1009,12 +1022,49 @@ final class AppModel {
         }
     }
 
-    static func speechPieces(_ text: String, limit: Int = 280) -> [String] {
+    static func speechPieces(_ text: String, limit: Int = 240) -> [String] {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return [] }
+        var sentences: [String] = []
+        var current = ""
+        for character in cleaned {
+            current.append(character)
+            if ".!?…".contains(character) {
+                let sentence = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !sentence.isEmpty { sentences.append(sentence) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { sentences.append(tail) }
+        if sentences.isEmpty { sentences = [cleaned] }
+        var pieces: [String] = []
+        var packed = ""
+        for sentence in sentences {
+            if sentence.count > limit {
+                if !packed.isEmpty {
+                    pieces.append(packed)
+                    packed = ""
+                }
+                pieces.append(contentsOf: wordPieces(sentence, limit: limit))
+                continue
+            }
+            let next = packed.isEmpty ? sentence : packed + " " + sentence
+            if next.count > limit, !packed.isEmpty {
+                pieces.append(packed)
+                packed = sentence
+            } else {
+                packed = next
+            }
+        }
+        if !packed.isEmpty { pieces.append(packed) }
+        return pieces
+    }
+
+    private static func wordPieces(_ text: String, limit: Int) -> [String] {
         var pieces: [String] = []
         var current = ""
-        for word in cleaned.split(separator: " ", omittingEmptySubsequences: true) {
+        for word in text.split(separator: " ", omittingEmptySubsequences: true) {
             let next = current.isEmpty ? String(word) : current + " " + word
             if next.count > limit, !current.isEmpty {
                 pieces.append(current)
