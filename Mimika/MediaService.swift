@@ -630,7 +630,7 @@ enum MediaService {
         guard let region, region.pointCount >= 4 else { return nil }
         let ys = region.normalizedPoints.map(\.y)
         guard let low = ys.min(), let high = ys.max() else { return nil }
-        return high - low
+        return Float(high - low)
     }
 
     /// Video frames often arrive in a layout Vision rejects. Draw them as plain RGBA first.
