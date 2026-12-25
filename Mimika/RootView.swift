@@ -266,7 +266,6 @@ private struct PreviewScreen: View {
         let draft = model.draft
         let people = Set((draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
         let peopleLine = people > 1 ? model.text("inspect.found", people) : model.text("inspect.one")
-        let searching = model.text("preview.searching")
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("preview.title"))
             if let player {
@@ -284,12 +283,7 @@ private struct PreviewScreen: View {
                     .foregroundStyle(Palette.muted)
             }
             if model.analyzing {
-                HStack(spacing: 10) {
-                    ProgressView().tint(Palette.violet)
-                    Text(model.statusLine.isEmpty ? searching : model.statusLine)
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.muted)
-                }
+                InspectStatus()
             } else if people > 0 {
                 Text(peopleLine)
                     .font(.subheadline.weight(.semibold))
@@ -301,6 +295,36 @@ private struct PreviewScreen: View {
             player = AVPlayer(url: url)
         }
         .onDisappear { player?.pause() }
+    }
+}
+
+private struct InspectStatus: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !model.inspectPaused {
+                ProgressView().tint(Palette.violet)
+            }
+            Text(model.statusLine)
+                .font(.body)
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.text("inspect.elapsed", model.inspectElapsed))
+                .font(.caption)
+                .foregroundStyle(Palette.muted)
+            ForEach(Array(model.inspectLog.suffix(8).enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.inspectPaused {
+                PrimaryButton(title: model.text("inspect.resume")) { model.resumeInspect() }
+            } else {
+                QuietButton(title: model.text("inspect.pause")) { model.pauseInspect() }
+            }
+        }
     }
 }
 
@@ -318,11 +342,7 @@ private struct LanguagesScreen: View {
                 Text(model.text("lang.duration", PlanLogic.formatDuration(draft.duration)))
                     .font(.headline)
                 if model.analyzing {
-                    ProgressView()
-                        .tint(Palette.violet)
-                    Text(model.statusLine)
-                        .font(.body)
-                        .foregroundStyle(Palette.muted)
+                    InspectStatus()
                 } else if draft.segments.isEmpty {
                     Text(model.statusLine.isEmpty ? failed : model.statusLine)
                         .font(.body)

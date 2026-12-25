@@ -12,6 +12,43 @@ enum JobStatus: String, Codable {
     case running, paused, ready, cancelled, failed
 }
 
+final class InspectFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = ""
+    private var paused = false
+
+    func set(_ line: String) {
+        lock.lock()
+        latest = line
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return latest
+    }
+
+    func pause(_ value: Bool) {
+        lock.lock()
+        paused = value
+        lock.unlock()
+    }
+
+    func isPaused() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return paused
+    }
+
+    func checkpoint() async throws {
+        while isPaused() {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+    }
+}
+
 struct StepRecord: Codable, Equatable, Identifiable {
     var id: String
     var title: String
@@ -61,6 +98,11 @@ final class AppModel {
     var downloadingLanguage: LangCode?
     var readyLanguages: Set<LangCode> = []
     var analyzing = false
+    var inspectPaused = false
+    var inspectElapsed = 0
+    var inspectLog: [String] = []
+    let inspectFeed = InspectFeed()
+    private var inspectStep = ""
     private var warmStarted = false
     private var inspectTask: Task<Void, Never>?
     private var translationContinuation: CheckedContinuation<Void, Error>?
@@ -154,6 +196,10 @@ final class AppModel {
                 profileLabel: ""
             )
             statusLine = text("inspect.people")
+            inspectPaused = false
+            inspectElapsed = 0
+            inspectLog = []
+            inspectFeed.pause(false)
             screen = .preview
             save()
             let video = dest
@@ -168,9 +214,35 @@ final class AppModel {
     func retryInspect() {
         guard let videoURL else { return }
         analyzing = true
-        statusLine = text("inspect.people")
+        inspectPaused = false
+        inspectFeed.pause(false)
+        inspectElapsed = 0
+        inspectLog = []
+        noteInspect(text("inspect.people"))
         inspectTask?.cancel()
         inspectTask = Task { await self.inspect(video: videoURL) }
+    }
+
+    func pauseInspect() {
+        guard analyzing else { return }
+        inspectPaused = true
+        inspectFeed.pause(true)
+        noteInspect(text("inspect.paused"))
+    }
+
+    func resumeInspect() {
+        inspectPaused = false
+        inspectFeed.pause(false)
+        noteInspect(text("inspect.resumed"))
+    }
+
+    func noteInspect(_ line: String) {
+        statusLine = line
+        inspectStep = line
+        if inspectLog.last?.hasSuffix(line) == true { return }
+        let clock = Date.now.formatted(date: .omitted, time: .standard)
+        inspectLog.append("\(clock)  \(line)")
+        if inspectLog.count > 24 { inspectLog.removeFirst(inspectLog.count - 24) }
     }
 
     func cancelInspect() {
@@ -179,31 +251,46 @@ final class AppModel {
     }
 
     private func inspect(video: URL) async {
+        inspectElapsed = 0
         let pulse = Task { @MainActor in
-            var ticks = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { return }
-                ticks += 1
-                self.statusLine = self.text("inspect.wait", ticks)
+                if self.inspectPaused { continue }
+                self.inspectElapsed += 1
+                let line = self.inspectFeed.get()
+                if !line.isEmpty, line != self.inspectStep {
+                    self.noteInspect(line)
+                }
             }
         }
         defer {
             pulse.cancel()
             analyzing = false
+            inspectPaused = false
+            inspectFeed.pause(false)
         }
         do {
             try Task.checkCancellation()
+            noteInspect(text("inspect.audio"))
             let audio = video.deletingPathExtension().appendingPathExtension("m4a")
             try await MediaService.extractAudio(from: video, to: audio)
             audioURL = audio
-            statusLine = text("inspect.people")
-            let found = try await SpeakerSplit.separate(url: audio)
+            try await inspectFeed.checkpoint()
+            noteInspect(text("inspect.people"))
+            let found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
             try Task.checkCancellation()
+            try await inspectFeed.checkpoint()
             let people = Array(Set(found.map(\.speaker))).sorted()
-            statusLine = text(people.count > 1 ? "inspect.excerpt" : "inspect.one")
+            if people.count > 1 {
+                noteInspect(text("inspect.found", people.count))
+            } else {
+                noteInspect(text("inspect.one"))
+            }
             var cards: [Segment] = []
-            for speaker in people {
+            for (index, speaker) in people.enumerated() {
+                try await inspectFeed.checkpoint()
+                noteInspect(text("inspect.person", speaker, index + 1, people.count))
                 let owned = found.filter { $0.speaker == speaker }.sorted { ($0.end - $0.start) > ($1.end - $1.start) }
                 guard let sample = owned.first else { continue }
                 let clipEnd = min(sample.end, sample.start + 7)
@@ -213,8 +300,20 @@ final class AppModel {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 let language = LanguageSplit.code(of: excerpt) ?? .fr
+                noteInspect(text("inspect.heard", speaker, language.displayName(in: appLanguage)))
                 let share = max(1, Int(owned.reduce(0) { $0 + ($1.end - $1.start) } * 100))
                 cards.append(Segment(
+                    id: UUID(),
+                    language: language,
+                    share: share,
+                    forceSource: false,
+                    destination: Self.dubDestination(source: language, previous: cards),
+                    text: String(excerpt.prefix(160)),
+                    speaker: speaker,
+                    start: owned.map(\.start).min() ?? sample.start,
+                    end: owned.map(\.end).max() ?? sample.end
+                ))
+            }
                     id: UUID(),
                     language: language,
                     share: share,

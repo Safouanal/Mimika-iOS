@@ -13,9 +13,13 @@ enum SpeakerSplit {
         _ = try? await DiarizerModels.downloadIfNeeded(configuration: modelConfiguration())
     }
 
-    static func separate(url: URL) async throws -> [Turn] {
+    static func separate(url: URL, feed: InspectFeed? = nil) async throws -> [Turn] {
+        feed?.set(L10n.t("inspect.model"))
+        try await feed?.checkpoint()
         let models = try await DiarizerModels.downloadIfNeeded(configuration: modelConfiguration())
         return try await Task.detached(priority: .userInitiated) {
+            try await feed?.checkpoint()
+            feed?.set(L10n.t("inspect.samples"))
             var config = DiarizerConfig()
             config.clusteringThreshold = 0.45
             config.minSpeechDuration = 0.4
@@ -23,8 +27,13 @@ enum SpeakerSplit {
             diarizer.initialize(models: models)
             let samples = try AudioConverter().resampleAudioFile(url)
             let windows = speechWindows(samples)
+            feed?.set(String(format: L10n.t("inspect.windows"), windows.count))
             var embedded: [(Turn, [Float])] = []
-            for window in windows {
+            for (index, window) in windows.enumerated() {
+                try await feed?.checkpoint()
+                if index % 2 == 0 {
+                    feed?.set(String(format: L10n.t("inspect.embed"), index + 1, windows.count))
+                }
                 let start = Int(window.start * 16_000)
                 let end = min(samples.count, Int(window.end * 16_000))
                 guard end - start >= 16_000 * 2 else { continue }
@@ -32,10 +41,13 @@ enum SpeakerSplit {
                 guard let embedding = try? diarizer.extractSpeakerEmbedding(from: clip), embedding.count > 8 else { continue }
                 embedded.append((window, normalize(embedding)))
             }
+            try await feed?.checkpoint()
+            feed?.set(L10n.t("inspect.cluster"))
             let clustered = cluster(embedded)
             if Set(clustered.map(\.speaker)).count >= 2 {
                 return clustered
             }
+            feed?.set(L10n.t("inspect.backup"))
             if let backup = try? await offline(url: url, threshold: 0.28),
                Set(backup.map(\.speaker)).count > Set(clustered.map(\.speaker)).count {
                 return backup
