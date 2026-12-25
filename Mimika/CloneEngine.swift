@@ -51,10 +51,7 @@ actor CloneEngine {
     }
 
     func speak(text: String, reference: URL, language: LangCode) async throws -> URL {
-        let spoken = text
-            .replacingOccurrences(of: ". . .", with: "...")
-            .replacingOccurrences(of: " . .", with: "...")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = Self.clean(text)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)
@@ -76,6 +73,17 @@ actor CloneEngine {
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
         try wav.write(to: output, options: .atomic)
         return MediaService.matchPitch(of: output, to: reference)
+    }
+
+    private static func clean(_ text: String) -> String {
+        var spoken = text
+            .replacingOccurrences(of: ". . .", with: "...")
+            .replacingOccurrences(of: " . .", with: "...")
+        if let range = spoken.range(of: #"^[\s"“”«»']+"#, options: .regularExpression) {
+            spoken.removeSubrange(range)
+        }
+        spoken = spoken.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return spoken.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {

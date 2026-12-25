@@ -916,8 +916,9 @@ final class AppModel {
                         } else {
                             source = clips.first ?? audio
                         }
+                        let filled = (try? await MediaService.repeatUntil(url: source, seconds: 8)) ?? source
                         note(text("job.refN", speaker))
-                        references[speaker] = try await CloneEngine.shared.referenceClip(from: source)
+                        references[speaker] = try await CloneEngine.shared.referenceClip(from: filled)
                     }
                     var spokenClips: [(url: URL, line: SpokenLine)] = []
                     for (index, line) in lines.enumerated() {

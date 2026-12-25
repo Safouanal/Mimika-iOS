@@ -119,6 +119,16 @@ enum MediaService {
         return output
     }
 
+    /// PocketTTS fills a short clip with silence. Repeat the real voice instead.
+    static func repeatUntil(url: URL, seconds: Double) async throws -> URL {
+        let asset = AVURLAsset(url: url)
+        let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        guard duration.isFinite, duration > 0.4, duration < seconds else { return url }
+        let copies = min(6, Int(ceil(seconds / duration)))
+        guard copies > 1 else { return url }
+        return try await join(urls: Array(repeating: url, count: copies))
+    }
+
     static func fit(audio: URL, duration: Double) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             try Self.renderFit(audio: audio, duration: duration)
