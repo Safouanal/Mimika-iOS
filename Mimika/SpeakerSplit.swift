@@ -11,19 +11,48 @@ enum SpeakerSplit {
 
     static func turns(from url: URL) async throws -> [Turn] {
         try await Task.detached(priority: .userInitiated) {
-            let configuration = MLModelConfiguration()
-            #if targetEnvironment(simulator)
-            configuration.computeUnits = .cpuAndGPU
-            #else
-            configuration.computeUnits = .cpuAndNeuralEngine
-            #endif
-            let models = try await DiarizerModels.downloadIfNeeded(configuration: configuration)
-            let samples = try AudioConverter().resampleAudioFile(url)
-            let diarizer = DiarizerManager()
-            diarizer.initialize(models: models)
-            let result = try diarizer.performCompleteDiarization(samples)
-            return Self.merged(result.segments)
+            let first = try? await Self.offline(url: url, threshold: 0.45)
+            let firstTurns = first ?? []
+            let count = Set(firstTurns.map(\.speaker)).count
+            if count >= 2 { return firstTurns }
+            if let stricter = try? await Self.offline(url: url, threshold: 0.30),
+               Set(stricter.map(\.speaker)).count > count, !stricter.isEmpty {
+                return stricter
+            }
+            if !firstTurns.isEmpty { return firstTurns }
+            return try await Self.online(url: url)
         }.value
+    }
+
+    private static func modelConfiguration() -> MLModelConfiguration {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuAndGPU
+        return configuration
+    }
+
+    private static func offline(url: URL, threshold: Double) async throws -> [Turn] {
+        var config = OfflineDiarizerConfig(
+            clusteringThreshold: threshold,
+            embeddingBatchSize: 8,
+            minSegmentDuration: 0.35,
+            exclusiveSegments: true
+        )
+        config.segmentation.batchSize = 4
+        let manager = OfflineDiarizerManager(config: config)
+        try await manager.prepareModels(configuration: modelConfiguration())
+        let result = try await manager.process(url)
+        return merged(result.segments)
+    }
+
+    private static func online(url: URL) async throws -> [Turn] {
+        var config = DiarizerConfig()
+        config.clusteringThreshold = 0.45
+        config.minSpeechDuration = 0.4
+        let models = try await DiarizerModels.downloadIfNeeded(configuration: modelConfiguration())
+        let samples = try AudioConverter().resampleAudioFile(url)
+        let diarizer = DiarizerManager(config: config)
+        diarizer.initialize(models: models)
+        return merged(try diarizer.performCompleteDiarization(samples).segments)
     }
 
     static func merged(_ segments: [TimedSpeakerSegment]) -> [Turn] {
@@ -48,8 +77,11 @@ enum SpeakerSplit {
             turns.reduce(0.0) { $0 + ($1.end - $1.start) }
         }
         let speakers = Set(collapsed.map(\.speaker))
-        if speakers.count > 1 {
-            let kept = Set(totals.filter { $0.value >= 1.0 }.keys)
+        if speakers.count > 6 {
+            let top = Set(totals.sorted { $0.value > $1.value }.prefix(6).map(\.key))
+            collapsed = collapsed.filter { top.contains($0.speaker) }
+        } else if speakers.count > 1 {
+            let kept = Set(totals.filter { $0.value >= 0.7 }.keys)
             if !kept.isEmpty {
                 collapsed = collapsed.filter { kept.contains($0.speaker) }
             }

@@ -46,6 +46,10 @@ actor CloneEngine {
         return output
     }
 
+    func prepare(language: LangCode) async throws {
+        _ = try await manager(for: Self.language(for: language))
+    }
+
     func speak(text: String, reference: URL, language: LangCode) async throws -> URL {
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
@@ -69,16 +73,12 @@ actor CloneEngine {
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
         if let existing = managers[language] { return existing }
-        #if targetEnvironment(simulator)
         let created = PocketTtsManager(
             language: language,
             precision: .int8,
             placement: .gpu,
             computeUnits: .avoidNeuralEngine
         )
-        #else
-        let created = PocketTtsManager(language: language, precision: .int8)
-        #endif
         try await created.initialize()
         managers[language] = created
         return created

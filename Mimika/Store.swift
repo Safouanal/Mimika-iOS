@@ -491,7 +491,29 @@ final class AppModel {
                         let reason = translationError ?? text("job.sameText")
                         note(text("job.speakSource", reason))
                     }
-                    detail(&job, "clone", text("job.voiceWait"))
+                    detail(&job, "clone", text("job.voiceLoad"))
+                    let pulse = Task { @MainActor in
+                        var ticks = 0
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 8_000_000_000)
+                            if Task.isCancelled { return }
+                            ticks += 1
+                            guard var current = self.job,
+                                  let index = current.steps.firstIndex(where: { $0.id == "clone" && $0.state == "active" }) else { return }
+                            current.steps[index].detail = self.text("job.voiceLoadN", ticks)
+                            self.job = current
+                            self.note(current.steps[index].detail)
+                        }
+                    }
+                    do {
+                        for language in Set(lines.map(\.language)) {
+                            try await CloneEngine.shared.prepare(language: language)
+                        }
+                    } catch {
+                        pulse.cancel()
+                        throw error
+                    }
+                    pulse.cancel()
                     var references: [String: URL] = [:]
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     for speaker in speakers {
