@@ -41,7 +41,7 @@ enum SpeakerSplit {
             }
             try await feed?.checkpoint()
             feed?.set(L10n.t("inspect.cluster"))
-            let centers = identities(embedded)
+            var centers = identities(embedded)
             if centers.isEmpty {
                 return (try? await offline(url: url, threshold: 0.55)) ?? []
             }
@@ -53,7 +53,14 @@ enum SpeakerSplit {
                 }
                 let speaker: String
                 if let embedding = embedClip(region, samples: samples, diarizer: diarizer) {
-                    speaker = nearestSpeaker(embedding, centers: centers)
+                    let match = bestMatch(embedding, centers: centers)
+                    if match.score < 0.56, region.end - region.start >= 1.8, centers.count < 8 {
+                        let created = "\(centers.count + 1)"
+                        centers.append((speaker: created, center: embedding))
+                        speaker = created
+                    } else {
+                        speaker = match.speaker
+                    }
                 } else if let neighbor = labeled.min(by: {
                     abs((($0.start + $0.end) / 2) - ((region.start + region.end) / 2))
                         < abs((($1.start + $1.end) / 2) - ((region.start + region.end) / 2))
@@ -154,23 +161,31 @@ enum SpeakerSplit {
         return normalize(embedding)
     }
 
-    private static func nearestSpeaker(_ embedding: [Float], centers: [(speaker: String, center: [Float])]) -> String {
-        let match = centers.max { cosine($0.center, embedding) < cosine($1.center, embedding) }
-        return match?.speaker ?? "1"
+    private static func bestMatch(_ embedding: [Float], centers: [(speaker: String, center: [Float])]) -> (speaker: String, score: Float) {
+        var speaker = centers.first?.speaker ?? "1"
+        var best: Float = -1
+        for center in centers {
+            let score = cosine(center.center, embedding)
+            if score > best {
+                best = score
+                speaker = center.speaker
+            }
+        }
+        return (speaker, best)
     }
 
     private static func identities(_ items: [(Turn, [Float])]) -> [(speaker: String, center: [Float])] {
         guard !items.isEmpty else { return [] }
         var groups: [[Int]] = items.indices.map { [$0] }
         var centers: [[Float]] = items.map(\.1)
-        let join: Float = 0.58
+        let join: Float = 0.68
         while groups.count > 1 {
             var bestI = 0
             var bestJ = 1
             var bestScore: Float = -1
             for left in groups.indices {
                 for right in (left + 1)..<groups.count {
-                    let score = cosine(centers[left], centers[right])
+                    let score = weakestLink(groups[left], groups[right], items)
                     if score > bestScore {
                         bestScore = score
                         bestI = left
@@ -195,13 +210,13 @@ enum SpeakerSplit {
             var nearest = short == 0 ? 1 : 0
             var nearestScore: Float = -1
             for other in groups.indices where other != short {
-                let score = cosine(centers[short], centers[other])
+                let score = weakestLink(groups[short], groups[other], items)
                 if score > nearestScore {
                     nearestScore = score
                     nearest = other
                 }
             }
-            if nearestScore < 0.45, durations[short] >= 0.9 { break }
+            if nearestScore < 0.66, durations[short] >= 0.8 { break }
             let target = min(short, nearest)
             let source = max(short, nearest)
             groups[target].append(contentsOf: groups[source])
@@ -210,6 +225,18 @@ enum SpeakerSplit {
             centers.remove(at: source)
         }
         return centers.enumerated().map { (speaker: "\($0.offset + 1)", center: $0.element) }
+    }
+
+    /// Lowest similarity between two groups. Two close voices stay apart
+    /// unless every excerpt of one still matches every excerpt of the other.
+    private static func weakestLink(_ left: [Int], _ right: [Int], _ items: [(Turn, [Float])]) -> Float {
+        var worst: Float = 1
+        for one in left {
+            for other in right {
+                worst = min(worst, cosine(items[one].1, items[other].1))
+            }
+        }
+        return worst
     }
 
     private static func cosine(_ left: [Float], _ right: [Float]) -> Float {
