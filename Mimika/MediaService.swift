@@ -174,7 +174,7 @@ enum MediaService {
         let source = Double(input.length) / format.sampleRate
         guard source > 0.05, duration > 0.05, input.length > 0 else { return audio }
         var rate = Float(source / duration)
-        rate = min(1.45, max(0.72, rate))
+        rate = min(1.9, max(0.92, rate))
         if abs(rate - 1) < 0.05 { return audio }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -225,9 +225,130 @@ enum MediaService {
         return wrote ? output : audio
     }
 
-    /// Places the new take on the original line the way a dubbing studio does:
-    /// compare the two voices, nudge the start onto the same syllable, and
-    /// only stretch when the difference stays small enough to stay intelligible.
+    /// Brings the cloned voice back to the original pitch. The clone often
+    /// drifts up, so a male voice comes out sounding female.
+    static func matchPitch(of take: URL, to reference: URL) -> URL {
+        guard let takeAudio = try? readSamples(url: take, from: 0, to: 12),
+              let referenceAudio = try? readSamples(url: reference, from: 0, to: 10),
+              let takePitch = medianFrequency(takeAudio.values, rate: takeAudio.rate),
+              let referencePitch = medianFrequency(referenceAudio.values, rate: referenceAudio.rate),
+              takePitch > 60, referencePitch > 60 else {
+            return take
+        }
+        let cents = 1200 * log2(referencePitch / takePitch)
+        guard abs(cents) >= 80 else { return take }
+        let shift = Float(min(1400, max(-1400, cents)))
+        return (try? shiftPitch(audio: take, cents: shift)) ?? take
+    }
+
+    private static func medianFrequency(_ samples: [Float], rate: Double) -> Double? {
+        guard samples.count > Int(rate * 0.25) else { return nil }
+        let window = min(samples.count / 2, Int(rate * 0.04))
+        let hop = max(1, window / 2)
+        let minLag = max(1, Int(rate / 400))
+        let maxLag = min(window - 2, Int(rate / 70))
+        guard window > maxLag + 2, maxLag > minLag + 2 else { return nil }
+        var pitches: [Double] = []
+        var start = 0
+        while start + window < samples.count {
+            var energy: Float = 0
+            for index in 0..<window {
+                let sample = samples[start + index]
+                energy += sample * sample
+            }
+            energy /= Float(window)
+            if energy > 0.0008 {
+                var bestLag = minLag
+                var best: Float = 0
+                var lag = minLag
+                while lag <= maxLag {
+                    var sum: Float = 0
+                    var index = 0
+                    let limit = window - lag
+                    while index < limit {
+                        sum += samples[start + index] * samples[start + index + lag]
+                        index += 2
+                    }
+                    if sum > best {
+                        best = sum
+                        bestLag = lag
+                    }
+                    lag += 1
+                }
+                var zero: Float = 0
+                var index = 0
+                while index < window {
+                    let sample = samples[start + index]
+                    zero += sample * sample
+                    index += 2
+                }
+                if zero > 0, best / zero > 0.32 {
+                    pitches.append(rate / Double(bestLag))
+                }
+            }
+            start += hop
+        }
+        guard pitches.count >= 4 else { return nil }
+        pitches.sort()
+        return pitches[pitches.count / 2]
+    }
+
+    private static func shiftPitch(audio: URL, cents: Float) throws -> URL {
+        let input = try AVAudioFile(forReading: audio)
+        let format = input.processingFormat
+        guard input.length > 0 else { return audio }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        pitch.pitch = cents
+        pitch.rate = 1
+        engine.attach(player)
+        engine.attach(pitch)
+        engine.connect(player, to: pitch, format: format)
+        engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        let maxFrames: AVAudioFrameCount = 4096
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: maxFrames)
+        try engine.start()
+        player.scheduleFile(input, at: nil)
+        player.play()
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-pitch-\(UUID().uuidString).caf")
+        let out = try AVAudioFile(forWriting: output, settings: format.settings)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: maxFrames) else {
+            return audio
+        }
+        let expected = input.length + AVAudioFramePosition(format.sampleRate * 0.2)
+        var stalled = 0
+        var wrote = false
+        while engine.manualRenderingSampleTime < expected {
+            let remaining = expected - engine.manualRenderingSampleTime
+            if remaining <= 0 { break }
+            let frames = min(maxFrames, AVAudioFrameCount(remaining))
+            let status = try engine.renderOffline(frames, to: buffer)
+            switch status {
+            case .success:
+                try out.write(from: buffer)
+                wrote = true
+                stalled = 0
+            case .insufficientDataFromInputNode, .cannotDoInCurrentContext, .error:
+                stalled += 1
+                if stalled > 4 {
+                    player.stop()
+                    engine.stop()
+                    return wrote ? output : audio
+                }
+            @unknown default:
+                stalled += 1
+                if stalled > 4 { break }
+            }
+        }
+        player.stop()
+        engine.stop()
+        return wrote ? output : audio
+    }
+
+    /// Places the new take on the original mouth movement. A take that runs
+    /// long is sped up to the original length. A short take is left at its
+    /// own pace so it does not drag.
     static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL) async -> (url: URL, start: Double) {
         let fallback = (url: take, start: max(0, windowStart))
         let aligned = try? await Task.detached(priority: .userInitiated) {
@@ -249,10 +370,9 @@ enum MediaService {
         let ratio = takeDuration / originalDuration
         var used = take
         var lead = takeSpeech.start
-        if ratio >= 0.84 && ratio <= 1.18 {
-            let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.04), to: takeSpeech.end + 0.06)
-            let target = originalDuration + 0.08
-            let fitted = try renderFit(audio: trimmed, duration: target)
+        if ratio > 1.12 {
+            let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.03), to: takeSpeech.end + 0.04)
+            let fitted = try renderFit(audio: trimmed, duration: originalDuration)
             used = fitted
             let fittedSamples = try readSamples(url: fitted, from: 0, to: nil)
             lead = speechBounds(fittedSamples.values, rate: fittedSamples.rate).start

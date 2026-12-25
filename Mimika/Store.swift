@@ -820,8 +820,21 @@ final class AppModel {
                 let pieces = Self.speechPieces(cleaned)
                 let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
                 let anchor = segment.end > segment.start ? segment.start : start
-                return pieces.map { piece in
-                    SpokenLine(start: anchor, end: 0, text: piece, language: spokenLanguage, speaker: speaker)
+                let span = max(0.4, timedLine ? segment.end - segment.start : window)
+                let weights = pieces.map { Double(max(1, $0.count)) }
+                let total = max(1, weights.reduce(0, +))
+                var pieceStart = anchor
+                return pieces.enumerated().map { index, piece in
+                    let pieceWindow = span * weights[index] / total
+                    let line = SpokenLine(
+                        start: pieceStart,
+                        end: pieceStart + pieceWindow,
+                        text: piece,
+                        language: spokenLanguage,
+                        speaker: speaker
+                    )
+                    pieceStart += pieceWindow
+                    return line
                 }
             }
             if lines.isEmpty {
@@ -864,25 +877,13 @@ final class AppModel {
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     for speaker in speakers {
                         let owned = draft.turns
-                            .filter { $0.speaker == speaker && $0.end - $0.start >= 0.7 }
+                            .filter { $0.speaker == speaker && $0.end - $0.start >= 1.2 }
                             .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
-                        var pieces: [URL] = []
-                        var heard = 0.0
-                        for turn in owned {
-                            if heard >= 16 || pieces.count >= 4 { break }
-                            let length = min(7, turn.end - turn.start)
-                            let middle = (turn.start + turn.end) / 2
-                            let begin = max(turn.start, middle - length / 2)
-                            let finish = min(turn.end, begin + length)
-                            guard let clip = try? await MediaService.slice(audio: audio, start: begin, end: finish) else { continue }
-                            pieces.append(clip)
-                            heard += finish - begin
-                        }
                         let source: URL
-                        if pieces.count > 1, let joined = try? await MediaService.join(urls: pieces) {
-                            source = joined
-                        } else if let first = pieces.first {
-                            source = first
+                        if let turn = owned.first {
+                            let length = min(10, turn.end - turn.start)
+                            let begin = turn.start + max(0, (turn.end - turn.start - length) / 2)
+                            source = (try? await MediaService.slice(audio: audio, start: begin, end: begin + length)) ?? audio
                         } else {
                             source = audio
                         }
@@ -943,13 +944,12 @@ final class AppModel {
                         }
                         let resets = await AppleReview.resetSync(syncLines)
                         let suspicious = Set(syncLines.filter { line in
-                            let ratio = line.original > 0.2 ? line.dubbed / line.original : 1
-                            return abs(line.shift) > 0.35 || ratio < 0.7 || ratio > 1.4
+                            abs(line.shift) > 0.45
                         }.map(\.id))
                         var moved = 0
                         for (index, proposal) in proposals.enumerated() {
                             if resets.contains(index), suspicious.contains(index) {
-                                clips.append((proposal.fallbackStart, 0, proposal.fallbackAudio))
+                                clips.append((proposal.fallbackStart, 0, proposal.audio))
                                 moved += 1
                             } else {
                                 clips.append((proposal.start, 0, proposal.audio))

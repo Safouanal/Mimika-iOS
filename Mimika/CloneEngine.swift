@@ -33,7 +33,7 @@ actor CloneEngine {
     func referenceClip(from audio: URL) async throws -> URL {
         let asset = AVURLAsset(url: audio)
         let duration = try await asset.load(.duration)
-        let seconds = min(18, max(1, CMTimeGetSeconds(duration)))
+        let seconds = min(10, max(1, CMTimeGetSeconds(duration)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-ref-\(UUID().uuidString).m4a")
         if FileManager.default.fileExists(atPath: output.path) {
             try FileManager.default.removeItem(at: output)
@@ -64,11 +64,15 @@ actor CloneEngine {
             voices[key] = cloned
             voice = cloned
         }
-        let wav = try await manager.synthesize(text: String(spoken.prefix(500)), voiceData: voice)
+        let wav = try await manager.synthesize(
+            text: String(spoken.prefix(500)),
+            voiceData: voice,
+            temperature: 0.35
+        )
         guard !wav.isEmpty else { throw CloneEngineError.empty }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
         try wav.write(to: output, options: .atomic)
-        return output
+        return MediaService.matchPitch(of: output, to: reference)
     }
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
