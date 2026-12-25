@@ -177,7 +177,7 @@ enum MediaService {
         let source = Double(input.length) / format.sampleRate
         guard source > 0.05, duration > 0.05, input.length > 0 else { return audio }
         var rate = Float(source / duration)
-        rate = min(1.5, max(0.75, rate))
+        rate = min(1.10, max(0.93, rate))
         if abs(rate - 1) < 0.05 { return audio }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -349,8 +349,46 @@ enum MediaService {
         return wrote ? output : audio
     }
 
-    /// Places the new take on the original mouth movement. Speed stays
-    /// between 0.75× and 1.5× so a line is never rushed or dragged.
+    /// One pace for the whole dub. Each line may drift a little with the
+    /// original timing, but never more than 3% away from the line before it,
+    /// and never outside a narrow natural band.
+    static func smoothPace(_ items: [(url: URL, window: Double)]) async -> [URL] {
+        await Task.detached(priority: .userInitiated) {
+            var raw: [Float] = []
+            var lengths: [Double] = []
+            for item in items {
+                guard let file = try? AVAudioFile(forReading: item.url) else {
+                    raw.append(1)
+                    lengths.append(0)
+                    continue
+                }
+                let seconds = Double(file.length) / file.processingFormat.sampleRate
+                lengths.append(seconds)
+                guard seconds > 0.25, item.window > 0.25 else {
+                    raw.append(1)
+                    continue
+                }
+                raw.append(min(1.10, max(0.93, Float(seconds / item.window))))
+            }
+            var previous: Float = 1
+            var urls: [URL] = []
+            for index in items.indices {
+                let step = min(0.03, max(-0.03, raw[index] - previous))
+                let rate = previous + step
+                previous = rate
+                guard abs(rate - 1) >= 0.025, lengths[index] > 0.25 else {
+                    urls.append(items[index].url)
+                    continue
+                }
+                let target = lengths[index] / Double(rate)
+                urls.append((try? renderFit(audio: items[index].url, duration: target)) ?? items[index].url)
+            }
+            return urls
+        }.value
+    }
+
+    /// Places the new take on the original mouth movement. Speed is chosen
+    /// once for the whole conversation, so this only lines up the start.
     static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL) async -> (url: URL, start: Double) {
         let fallback = (url: take, start: max(0, windowStart))
         let aligned = try? await Task.detached(priority: .userInitiated) {
@@ -367,18 +405,8 @@ enum MediaService {
         }
         let originalSpeech = speechBounds(originalSamples.values, rate: originalSamples.rate)
         let takeSpeech = speechBounds(takeSamples.values, rate: takeSamples.rate)
-        let originalDuration = max(0.25, originalSpeech.end - originalSpeech.start)
-        let takeDuration = max(0.25, takeSpeech.end - takeSpeech.start)
-        let ratio = takeDuration / originalDuration
-        var used = take
-        var lead = takeSpeech.start
-        if ratio > 1.08 {
-            let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.03), to: takeSpeech.end + 0.04)
-            let fitted = try renderFit(audio: trimmed, duration: originalDuration)
-            used = fitted
-            let fittedSamples = try readSamples(url: fitted, from: 0, to: nil)
-            lead = speechBounds(fittedSamples.values, rate: fittedSamples.rate).start
-        }
+        let used = take
+        let lead = takeSpeech.start
         let onset = windowStart + originalSpeech.start
         var start = max(0, onset - lead)
         let nudge = envelopeLag(

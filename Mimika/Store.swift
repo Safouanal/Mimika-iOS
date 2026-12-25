@@ -915,12 +915,19 @@ final class AppModel {
                     try set(&job, "clone", "done")
                     detail(&job, "clone", text("job.voiceDone"))
 
+                    let paced = await MediaService.smoothPace(spokenClips.map { item in
+                        let window = item.line.end > item.line.start ? item.line.end - item.line.start : 0
+                        return (item.url, window)
+                    })
+                    let pacedClips = spokenClips.enumerated().map { index, item in
+                        (url: paced.indices.contains(index) ? paced[index] : item.url, line: item.line)
+                    }
                     try set(&job, "lips", "active")
-                    let canLock = spokenClips.contains { $0.line.end > $0.line.start + 0.2 }
+                    let canLock = pacedClips.contains { $0.line.end > $0.line.start + 0.2 }
                     var clips: [(start: Double, end: Double, audio: URL)] = []
                     var proposals: [(start: Double, audio: URL, fallbackStart: Double, fallbackAudio: URL, window: Double)] = []
                     var tail = 0.0
-                    for (index, item) in spokenClips.enumerated() {
+                    for (index, item) in pacedClips.enumerated() {
                         let window = item.line.end - item.line.start
                         if window > 0.2 {
                             let line = text("job.lipsN", index + 1, spokenClips.count)
