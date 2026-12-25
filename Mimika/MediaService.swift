@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -251,8 +252,9 @@ enum MediaService {
             return take
         }
         let cents = 1200 * log2(referencePitch / takePitch)
-        guard abs(cents) >= 80 else { return take }
+        guard abs(cents) >= 45 else { return take }
         let shift = Float(min(1400, max(-1400, cents)))
+        print(String(format: "[Mimika] pitch %.0f Hz -> %.0f Hz (%+.0f cents)", takePitch, referencePitch, shift))
         return (try? shiftPitch(audio: take, cents: shift)) ?? take
     }
 
@@ -662,4 +664,250 @@ enum MediaService {
         return context.makeImage()
     }
 
+    /// A clean dialogue keeps its age and texture. A noisy one should be denoised first.
+    static func keepsTimbre(of reference: URL) -> Bool {
+        guard let audio = try? readSamples(url: reference, from: 0, to: 8) else { return true }
+        let hop = max(1, Int(audio.rate * 0.02))
+        var levels: [Float] = []
+        var index = 0
+        while index + hop <= audio.values.count {
+            var sum: Float = 0
+            for offset in 0..<hop {
+                let sample = audio.values[index + offset]
+                sum += sample * sample
+            }
+            levels.append((sum / Float(hop)).squareRoot())
+            index += hop
+        }
+        guard levels.count > 8 else { return true }
+        levels.sort()
+        let floor = levels[levels.count / 8]
+        let speech = levels[(levels.count * 3) / 4]
+        return speech > 0.01 && floor < speech * 0.22
+    }
+
+    /// Paints the original voice's spectral shape onto the clone.
+    /// PocketTTS keeps the words, then this puts back what separates an old
+    /// woman from a young man: brightness, formants, breath.
+    static func colorVoice(of take: URL, like reference: URL) -> URL {
+        guard let takeAudio = try? readSamples(url: take, from: 0, to: nil),
+              let referenceAudio = try? readSamples(url: reference, from: 0, to: 10),
+              takeAudio.values.count > 4_000, referenceAudio.values.count > 4_000 else {
+            return take
+        }
+        let referenceSamples = resample(referenceAudio.values, from: referenceAudio.rate, to: takeAudio.rate)
+        guard let painted = VoicePaint.apply(take: takeAudio.values, reference: referenceSamples, rate: takeAudio.rate),
+              let url = try? writeMono(painted, rate: takeAudio.rate) else {
+            print("[Mimika] timbre paint skipped")
+            return take
+        }
+        return url
+    }
+
+    private static func resample(_ samples: [Float], from: Double, to: Double) -> [Float] {
+        guard from > 0, to > 0, abs(from - to) > 1, samples.count > 2 else { return samples }
+        let count = max(2, Int(Double(samples.count) * to / from))
+        var output = [Float](repeating: 0, count: count)
+        let scale = Float(from / to)
+        let last = samples.count - 1
+        for index in 0..<count {
+            let position = Float(index) * scale
+            let left = min(last, Int(position))
+            let right = min(last, left + 1)
+            let fraction = position - Float(left)
+            output[index] = samples[left] + (samples[right] - samples[left]) * fraction
+        }
+        return output
+    }
+
+}
+
+/// Overlap-add filter. The clone keeps its phase (the words); only the
+/// smooth spectral envelope is moved toward the reference.
+private enum VoicePaint {
+    static func apply(take: [Float], reference: [Float], rate: Double) -> [Float]? {
+        let size = 1024
+        let hop = 256
+        let bins = size / 2
+        guard take.count > size * 3, reference.count > size * 2 else { return nil }
+        guard let setup = vDSP_create_fftsetup(vDSP_Length(10), FFTRadix(kFFTRadix2)) else { return nil }
+        defer { vDSP_destroy_fftsetup(setup) }
+        let window = hann(size)
+        guard let referenceEnvelope = logEnvelope(reference, size: size, hop: hop, window: window, setup: setup),
+              let takeEnvelope = logEnvelope(take, size: size, hop: hop, window: window, setup: setup) else {
+            return nil
+        }
+        var gain = [Float](repeating: 1, count: bins)
+        let nyquist = Float(rate) / 2
+        for bin in 0..<bins {
+            let hertz = nyquist * Float(bin) / Float(bins)
+            var ratio = expf(referenceEnvelope[bin] - takeEnvelope[bin])
+            if !ratio.isFinite { ratio = 1 }
+            ratio = min(2.4, max(0.42, ratio))
+            var mix: Float = 0.82
+            if hertz < 90 { mix = 0.3 }
+            if hertz > 6800 { mix = 0.28 }
+            gain[bin] = 1 + mix * (ratio - 1)
+        }
+        gain = smooth(gain, radius: 4)
+        var output = [Float](repeating: 0, count: take.count)
+        var weight = [Float](repeating: 0, count: take.count)
+        var start = 0
+        while start + size <= take.count {
+            let frame = Array(take[start..<(start + size)])
+            var energy: Float = 0
+            vDSP_svesq(frame, 1, &energy, vDSP_Length(size))
+            let loud = (energy / Float(size)).squareRoot() > 0.008
+            let local = loud ? gain : gain.map { 1 + 0.15 * ($0 - 1) }
+            guard let rendered = render(frame, window: window, gain: local, setup: setup, size: size) else {
+                start += hop
+                continue
+            }
+            for index in 0..<size {
+                output[start + index] += rendered[index]
+                weight[start + index] += window[index]
+            }
+            start += hop
+        }
+        for index in output.indices where weight[index] > 0.001 {
+            output[index] /= weight[index]
+        }
+        var takePower: Float = 0
+        var outPower: Float = 0
+        var dot: Float = 0
+        let count = vDSP_Length(take.count)
+        vDSP_svesq(take, 1, &takePower, count)
+        vDSP_svesq(output, 1, &outPower, count)
+        vDSP_dotpr(take, 1, output, 1, &dot, count)
+        guard takePower > 1e-8, outPower > 1e-8 else { return nil }
+        let cosine = dot / sqrtf(takePower * outPower)
+        guard cosine.isFinite, cosine > 0.35 else {
+            print(String(format: "[Mimika] timbre paint rejected, likeness %.2f", cosine))
+            return nil
+        }
+        var scale = sqrtf(takePower / outPower)
+        guard scale.isFinite, scale > 0.25, scale < 4 else { return nil }
+        vDSP_vsmul(output, 1, &scale, &output, 1, count)
+        let mean = gain.reduce(0, +) / Float(gain.count)
+        print(String(format: "[Mimika] timbre painted, envelope %.2f, likeness %.2f", mean, cosine))
+        return output
+    }
+
+    private static func logEnvelope(_ samples: [Float], size: Int, hop: Int, window: [Float], setup: FFTSetup) -> [Float]? {
+        let bins = size / 2
+        var sum = [Float](repeating: 0, count: bins)
+        var used = 0
+        var start = 0
+        while start + size <= samples.count {
+            let frame = Array(samples[start..<(start + size)])
+            var energy: Float = 0
+            vDSP_svesq(frame, 1, &energy, vDSP_Length(size))
+            if (energy / Float(size)).squareRoot() > 0.01, let magnitudes = magnitude(frame, window: window, setup: setup, size: size) {
+                for bin in 0..<bins {
+                    sum[bin] += logf(magnitudes[bin] + 1e-5)
+                }
+                used += 1
+            }
+            start += hop
+        }
+        guard used >= 6 else { return nil }
+        let scale = 1 / Float(used)
+        for bin in sum.indices { sum[bin] *= scale }
+        return smooth(sum, radius: 10)
+    }
+
+    private static func render(_ frame: [Float], window: [Float], gain: [Float], setup: FFTSetup, size: Int) -> [Float]? {
+        var timed = [Float](repeating: 0, count: size)
+        for index in 0..<size { timed[index] = frame[index] * window[index] }
+        let half = size / 2
+        var real = [Float](repeating: 0, count: half)
+        var imag = [Float](repeating: 0, count: half)
+        var output = [Float](repeating: 0, count: size)
+        real.withUnsafeMutableBufferPointer { realBuffer in
+            imag.withUnsafeMutableBufferPointer { imagBuffer in
+                guard let realBase = realBuffer.baseAddress, let imagBase = imagBuffer.baseAddress else { return }
+                var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
+                timed.withUnsafeMutableBytes { raw in
+                    let complex = raw.bindMemory(to: DSPComplex.self)
+                    if let base = complex.baseAddress {
+                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(half))
+                    }
+                }
+                vDSP_fft_zrip(setup, &split, 1, vDSP_Length(10), FFTDirection(FFT_FORWARD))
+                split.realp[0] *= gain[0]
+                split.imagp[0] *= gain[half - 1]
+                for bin in 1..<half {
+                    let amount = gain[bin]
+                    split.realp[bin] *= amount
+                    split.imagp[bin] *= amount
+                }
+                vDSP_fft_zrip(setup, &split, 1, vDSP_Length(10), FFTDirection(FFT_INVERSE))
+                var scale = 1 / Float(size * 2)
+                vDSP_vsmul(split.realp, 1, &scale, split.realp, 1, vDSP_Length(half))
+                vDSP_vsmul(split.imagp, 1, &scale, split.imagp, 1, vDSP_Length(half))
+                output.withUnsafeMutableBytes { raw in
+                    let complex = raw.bindMemory(to: DSPComplex.self)
+                    if let base = complex.baseAddress {
+                        vDSP_ztoc(&split, 1, base, 2, vDSP_Length(half))
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    private static func magnitude(_ frame: [Float], window: [Float], setup: FFTSetup, size: Int) -> [Float]? {
+        guard let rendered = rawMagnitudes(frame, window: window, setup: setup, size: size) else { return nil }
+        return rendered
+    }
+
+    private static func rawMagnitudes(_ frame: [Float], window: [Float], setup: FFTSetup, size: Int) -> [Float]? {
+        var timed = [Float](repeating: 0, count: size)
+        for index in 0..<size { timed[index] = frame[index] * window[index] }
+        let half = size / 2
+        var real = [Float](repeating: 0, count: half)
+        var imag = [Float](repeating: 0, count: half)
+        var magnitudes = [Float](repeating: 0, count: half)
+        real.withUnsafeMutableBufferPointer { realBuffer in
+            imag.withUnsafeMutableBufferPointer { imagBuffer in
+                guard let realBase = realBuffer.baseAddress, let imagBase = imagBuffer.baseAddress else { return }
+                var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
+                timed.withUnsafeMutableBytes { raw in
+                    let complex = raw.bindMemory(to: DSPComplex.self)
+                    if let base = complex.baseAddress {
+                        vDSP_ctoz(base, 2, &split, 1, vDSP_Length(half))
+                    }
+                }
+                vDSP_fft_zrip(setup, &split, 1, vDSP_Length(10), FFTDirection(FFT_FORWARD))
+                magnitudes[0] = abs(split.realp[0])
+                for bin in 1..<half {
+                    let re = split.realp[bin]
+                    let im = split.imagp[bin]
+                    magnitudes[bin] = (re * re + im * im).squareRoot()
+                }
+            }
+        }
+        return magnitudes
+    }
+
+    private static func hann(_ size: Int) -> [Float] {
+        var window = [Float](repeating: 0, count: size)
+        for index in 0..<size {
+            window[index] = 0.5 - 0.5 * cos(2 * Float.pi * Float(index) / Float(size))
+        }
+        return window
+    }
+
+    private static func smooth(_ values: [Float], radius: Int) -> [Float] {
+        guard radius > 0, values.count > radius * 2 else { return values }
+        var output = values
+        for index in values.indices {
+            let start = max(0, index - radius)
+            let end = min(values.count - 1, index + radius)
+            var sum: Float = 0
+            for cursor in start...end { sum += values[cursor] }
+            output[index] = sum / Float(end - start + 1)
+        }
+        return output
+    }
 }

@@ -56,30 +56,33 @@ actor CloneEngine {
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)
-        let cleanReference = await DeepFilter.shared.cleaned(reference)
+        let cleaned = await DeepFilter.shared.cleaned(reference)
+        // Denoising makes an old voice and a young one closer. Keep the raw
+        // clip when the dialogue is already clean.
+        let source = MediaService.keepsTimbre(of: reference) ? reference : cleaned
         // The Mimi embedding is not tied to a language. One clone serves every pack.
-        let key = cleanReference.path
+        let key = source.path
         let voice: PocketTtsVoiceData
         if let cached = voices[key] {
             voice = cached
         } else {
-            let cloned = try await manager.cloneVoice(from: cleanReference)
+            let cloned = try await manager.cloneVoice(from: source)
             voices[key] = cloned
             voice = cloned
         }
+        // Capped so the sampler stays on this voice instead of drifting
+        // toward the pack's average speaker. English is already tuned to 0.3.
+        let temperature = min(0.4, pack.defaultTemperature)
         let wav = try await manager.synthesize(
             text: spoken,
             voiceData: voice,
-            temperature: 0.35
+            temperature: temperature
         )
         guard !wav.isEmpty else { throw CloneEngineError.empty }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
         try wav.write(to: output, options: .atomic)
-        let pitched = MediaService.matchPitch(of: output, to: cleanReference)
-        if let colored = await OpenVoice.shared.color(pitched, like: cleanReference) {
-            return colored
-        }
-        return pitched
+        let pitched = MediaService.matchPitch(of: output, to: source)
+        return MediaService.colorVoice(of: pitched, like: source)
     }
 
     private static func clean(_ text: String) -> String {
@@ -108,15 +111,22 @@ actor CloneEngine {
 
     private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
         if let existing = managers[language] { return existing }
-        let attempts: [(PocketTtsModelPlacement, PocketTtsComputeUnits)] = [
-            (.gpu, .default)
+        let attempts: [PocketTtsComputeUnits] = [
+            PocketTtsComputeUnits(
+                conditioner: .all,
+                flowLM: .all,
+                flowDecoder: .all,
+                mimiDecoder: .cpuOnly,
+                mimiEncoder: .all
+            ),
+            .default
         ]
         var lastError: Error?
-        for (placement, units) in attempts {
+        for units in attempts {
             let created = PocketTtsManager(
                 language: language,
                 precision: .fp16,
-                placement: placement,
+                placement: .gpu,
                 computeUnits: units
             )
             do {
