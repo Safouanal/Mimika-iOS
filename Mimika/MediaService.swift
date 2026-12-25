@@ -225,4 +225,172 @@ enum MediaService {
         return wrote ? output : audio
     }
 
+    /// Places the new take on the original line the way a dubbing studio does:
+    /// compare the two voices, nudge the start onto the same syllable, and
+    /// only stretch when the difference stays small enough to stay intelligible.
+    static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL) async -> (url: URL, start: Double) {
+        let fallback = (url: take, start: max(0, windowStart))
+        let aligned = try? await Task.detached(priority: .userInitiated) {
+            try Self.alignTakeSync(original: original, windowStart: windowStart, windowEnd: windowEnd, take: take)
+        }.value
+        return aligned ?? fallback
+    }
+
+    private static func alignTakeSync(original: URL, windowStart: Double, windowEnd: Double, take: URL) throws -> (url: URL, start: Double) {
+        let originalSamples = try readSamples(url: original, from: windowStart, to: windowEnd)
+        let takeSamples = try readSamples(url: take, from: 0, to: nil)
+        guard originalSamples.values.count > 800, takeSamples.values.count > 800 else {
+            return (take, max(0, windowStart))
+        }
+        let originalSpeech = speechBounds(originalSamples.values, rate: originalSamples.rate)
+        let takeSpeech = speechBounds(takeSamples.values, rate: takeSamples.rate)
+        let originalDuration = max(0.25, originalSpeech.end - originalSpeech.start)
+        let takeDuration = max(0.25, takeSpeech.end - takeSpeech.start)
+        let ratio = takeDuration / originalDuration
+        var used = take
+        var lead = takeSpeech.start
+        if ratio >= 0.84 && ratio <= 1.18 {
+            let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.04), to: takeSpeech.end + 0.06)
+            let target = originalDuration + 0.08
+            let fitted = try renderFit(audio: trimmed, duration: target)
+            used = fitted
+            let fittedSamples = try readSamples(url: fitted, from: 0, to: nil)
+            lead = speechBounds(fittedSamples.values, rate: fittedSamples.rate).start
+        }
+        let onset = windowStart + originalSpeech.start
+        var start = max(0, onset - lead)
+        let nudge = envelopeLag(
+            reference: originalSamples.values,
+            referenceRate: originalSamples.rate,
+            referenceOrigin: windowStart,
+            take: try readSamples(url: used, from: 0, to: nil),
+            placedAt: start
+        )
+        start = max(0, start + nudge)
+        return (used, start)
+    }
+
+    private static func readSamples(url: URL, from: Double, to: Double?) throws -> (values: [Float], rate: Double) {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let rate = format.sampleRate
+        guard rate > 0, file.length > 0 else { return ([], rate) }
+        let startFrame = AVAudioFramePosition(max(0, from) * rate)
+        let endFrame = AVAudioFramePosition((to ?? Double(file.length) / rate) * rate)
+        let last = min(file.length, max(startFrame, endFrame))
+        let count = AVAudioFrameCount(max(0, last - startFrame))
+        guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else {
+            return ([], rate)
+        }
+        file.framePosition = startFrame
+        try file.read(into: buffer, frameCount: count)
+        guard let channels = buffer.floatChannelData else { return ([], rate) }
+        let frames = Int(buffer.frameLength)
+        let channelCount = max(1, Int(format.channelCount))
+        var mono = [Float](repeating: 0, count: frames)
+        for channel in 0..<channelCount {
+            let data = channels[channel]
+            for index in 0..<frames { mono[index] += data[index] }
+        }
+        if channelCount > 1 {
+            let scale = 1 / Float(channelCount)
+            for index in mono.indices { mono[index] *= scale }
+        }
+        return (mono, rate)
+    }
+
+    private static func speechBounds(_ samples: [Float], rate: Double) -> (start: Double, end: Double) {
+        let duration = Double(samples.count) / max(rate, 1)
+        let hop = max(1, Int(rate * 0.02))
+        var energy: [Float] = []
+        var index = 0
+        while index + hop <= samples.count {
+            var sum: Float = 0
+            for offset in 0..<hop {
+                let sample = samples[index + offset]
+                sum += sample * sample
+            }
+            energy.append((sum / Float(hop)).squareRoot())
+            index += hop
+        }
+        guard energy.count > 4 else { return (0, duration) }
+        let quiet = energy.sorted()[energy.count / 5]
+        var gate = max(0.006, quiet * 3)
+        var active = energy.enumerated().filter { $0.element >= gate }.map(\.offset)
+        if active.count < max(2, energy.count / 8) {
+            gate = max(0.004, quiet * 1.6)
+            active = energy.enumerated().filter { $0.element >= gate }.map(\.offset)
+        }
+        guard let first = active.first, let last = active.last else { return (0, duration) }
+        return (Double(first) * 0.02, min(duration, Double(last + 1) * 0.02))
+    }
+
+    private static func excerpt(_ samples: [Float], rate: Double, from: Double, to: Double) throws -> URL {
+        let start = max(0, min(samples.count, Int(from * rate)))
+        let end = max(start + 1, min(samples.count, Int(to * rate)))
+        return try writeMono(Array(samples[start..<end]), rate: rate)
+    }
+
+    private static func writeMono(_ samples: [Float], rate: Double) throws -> URL {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else {
+            throw MediaError.exportFailed
+        }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-align-\(UUID().uuidString).caf")
+        let file = try AVAudioFile(forWriting: output, settings: format.settings)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let destination = buffer.floatChannelData?[0] else {
+            throw MediaError.exportFailed
+        }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        for index in samples.indices { destination[index] = samples[index] }
+        try file.write(from: buffer)
+        return output
+    }
+
+    /// Returns how many seconds to move the take so its loudness matches the original voice.
+    private static func envelopeLag(reference: [Float], referenceRate: Double, referenceOrigin: Double, take: (values: [Float], rate: Double), placedAt: Double) -> Double {
+        let referenceEnvelope = envelope(reference, rate: referenceRate)
+        let takeEnvelope = envelope(take.values, rate: take.rate)
+        guard referenceEnvelope.count > 6, takeEnvelope.count > 6 else { return 0 }
+        let offset = Int(((placedAt - referenceOrigin) / 0.02).rounded())
+        var bestShift = 0
+        var bestScore: Float = -.greatestFiniteMagnitude
+        var zeroScore: Float = 0
+        for shift in -8...8 {
+            var score: Float = 0
+            var count = 0
+            for index in 0..<takeEnvelope.count {
+                let other = index + offset + shift
+                guard other >= 0, other < referenceEnvelope.count else { continue }
+                score += takeEnvelope[index] * referenceEnvelope[other]
+                count += 1
+            }
+            guard count > 4 else { continue }
+            score /= Float(count)
+            if shift == 0 { zeroScore = score }
+            if score > bestScore {
+                bestScore = score
+                bestShift = shift
+            }
+        }
+        guard bestScore > zeroScore * 1.04 else { return 0 }
+        return Double(bestShift) * 0.02
+    }
+
+    private static func envelope(_ samples: [Float], rate: Double) -> [Float] {
+        let hop = max(1, Int(rate * 0.02))
+        var frames: [Float] = []
+        var index = 0
+        while index + hop <= samples.count {
+            var sum: Float = 0
+            for offset in 0..<hop {
+                let sample = samples[index + offset]
+                sum += sample * sample
+            }
+            frames.append((sum / Float(hop)).squareRoot())
+            index += hop
+        }
+        return frames
+    }
+
 }

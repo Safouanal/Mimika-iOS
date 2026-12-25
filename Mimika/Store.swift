@@ -884,7 +884,13 @@ final class AppModel {
                             let line = text("job.lipsN", index + 1, spokenClips.count)
                             note(line)
                             detail(&job, "lips", line)
-                            clips.append((item.line.start, item.line.end, item.url))
+                            let aligned = await MediaService.alignTake(
+                                original: audio,
+                                windowStart: item.line.start,
+                                windowEnd: item.line.end,
+                                take: item.url
+                            )
+                            clips.append((aligned.start, item.line.end, aligned.url))
                             tail = max(tail, item.line.end)
                         } else {
                             let at = max(item.line.start, tail)
