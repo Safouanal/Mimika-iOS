@@ -56,13 +56,14 @@ actor CloneEngine {
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)
+        let cleanReference = await DeepFilter.shared.cleaned(reference)
         // The Mimi embedding is not tied to a language. One clone serves every pack.
-        let key = reference.path
+        let key = cleanReference.path
         let voice: PocketTtsVoiceData
         if let cached = voices[key] {
             voice = cached
         } else {
-            let cloned = try await manager.cloneVoice(from: reference)
+            let cloned = try await manager.cloneVoice(from: cleanReference)
             voices[key] = cloned
             voice = cloned
         }
@@ -74,7 +75,11 @@ actor CloneEngine {
         guard !wav.isEmpty else { throw CloneEngineError.empty }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
         try wav.write(to: output, options: .atomic)
-        return MediaService.matchPitch(of: output, to: reference)
+        let pitched = MediaService.matchPitch(of: output, to: cleanReference)
+        if let colored = await OpenVoice.shared.color(pitched, like: cleanReference) {
+            return colored
+        }
+        return pitched
     }
 
     private static func clean(_ text: String) -> String {
