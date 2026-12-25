@@ -352,32 +352,90 @@ enum SpeakerSplit {
     }
 
     static func apportion(_ text: String, across turns: [Turn]) -> [String] {
-        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !turns.isEmpty else { return [] }
-        if words.isEmpty { return Array(repeating: "", count: turns.count) }
+        let pieces = spokenClauses(text)
+        guard !pieces.isEmpty else { return Array(repeating: "", count: turns.count) }
         let weights = turns.map { max(0.2, $0.end - $0.start) }
         let total = weights.reduce(0, +)
-        var counts = weights.map { Int((Double(words.count) * $0 / total).rounded()) }
-        var drift = words.count - counts.reduce(0, +)
-        var index = 0
-        while drift != 0 && index < counts.count * 6 {
-            let slot = index % counts.count
-            if drift > 0 {
-                counts[slot] += 1
-                drift -= 1
-            } else if counts[slot] > 0 {
-                counts[slot] -= 1
-                drift += 1
+        var edges = [0.0]
+        var cursor = 0.0
+        for weight in weights {
+            cursor += weight / total
+            edges.append(cursor)
+        }
+        let counts = pieces.map { max(1, $0.split(whereSeparator: \.isWhitespace).count) }
+        let allWords = max(1, counts.reduce(0, +))
+        var buckets = Array(repeating: [String](), count: turns.count)
+        var seen = 0
+        for (piece, count) in zip(pieces, counts) {
+            let mid = Double(seen + count / 2) / Double(allWords)
+            seen += count
+            var slot = turns.count - 1
+            for index in 0..<turns.count where mid < edges[index + 1] {
+                slot = index
+                break
             }
-            index += 1
+            buckets[slot].append(piece)
         }
-        var cursor = 0
-        return counts.map { count in
-            let end = min(words.count, cursor + max(0, count))
-            let slice = words[cursor..<end]
-            cursor = end
-            return slice.joined(separator: " ")
+        for index in buckets.indices where buckets[index].isEmpty {
+            guard let source = buckets.indices
+                .filter({ $0 != index && buckets[$0].count > 1 || wordCount(buckets[$0]) > 14 })
+                .min(by: { abs($0 - index) < abs($1 - index) }) else { continue }
+            if buckets[source].count > 1 {
+                buckets[index] = [buckets[source].removeLast()]
+            } else if let split = splitWords(buckets[source][0]) {
+                buckets[source][0] = split.0
+                buckets[index] = [split.1]
+            }
         }
+        return buckets.map { $0.joined(separator: " ") }
+    }
+
+    private static func wordCount(_ parts: [String]) -> Int {
+        parts.joined(separator: " ").split(whereSeparator: \.isWhitespace).count
+    }
+
+    private static func splitWords(_ text: String) -> (String, String)? {
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count > 14 else { return nil }
+        let cut = words.count / 2
+        return (words[..<cut].joined(separator: " "), words[cut...].joined(separator: " "))
+    }
+
+    private static func spokenClauses(_ text: String) -> [String] {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        var clauses: [String] = []
+        var current = ""
+        for character in cleaned {
+            current.append(character)
+            if ".!?…,;:".contains(character) {
+                let clause = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clause.isEmpty { clauses.append(clause) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { clauses.append(tail) }
+        if clauses.isEmpty { clauses = [cleaned] }
+        var limited: [String] = []
+        for clause in clauses {
+            let words = clause.split(whereSeparator: \.isWhitespace).map(String.init)
+            if words.count <= 22 {
+                limited.append(clause)
+                continue
+            }
+            var pack: [String] = []
+            for word in words {
+                pack.append(word)
+                if pack.count >= 16 {
+                    limited.append(pack.joined(separator: " "))
+                    pack = []
+                }
+            }
+            if !pack.isEmpty { limited.append(pack.joined(separator: " ")) }
+        }
+        return limited
     }
 
     private static func compress(_ turns: [Turn], gap: Double) -> [Turn] {

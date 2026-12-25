@@ -643,8 +643,20 @@ final class AppModel {
             note(text("job.trN", index + 1, pendingTexts.count))
             do {
                 let response = try await session.translate(line)
-                results.append(response.targetText)
+                var text = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty {
+                    let again = try await session.translate(line)
+                    text = again.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                results.append(text)
             } catch {
+                if let again = try? await session.translate(line) {
+                    let text = again.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        results.append(text)
+                        continue
+                    }
+                }
                 note(text("job.pass", index + 1, error.localizedDescription))
                 results.append("")
             }
@@ -1368,9 +1380,8 @@ final class AppModel {
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { continue }
             let detected = LanguageSplit.code(of: cleaned)
-            let source = detected
-                ?? previous.first { $0.speaker == turn.speaker }?.language
-                ?? fallback
+            let known = previous.first { $0.speaker == turn.speaker }?.language
+            let source = known ?? detected ?? fallback
             let destination = previous.first { $0.speaker == turn.speaker }?.destination
                 ?? dubDestination(source: source, previous: previous)
             items.append(Segment(

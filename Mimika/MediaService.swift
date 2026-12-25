@@ -174,7 +174,7 @@ enum MediaService {
         let source = Double(input.length) / format.sampleRate
         guard source > 0.05, duration > 0.05, input.length > 0 else { return audio }
         var rate = Float(source / duration)
-        rate = min(1.9, max(0.92, rate))
+        rate = min(1.5, max(0.75, rate))
         if abs(rate - 1) < 0.05 { return audio }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -346,9 +346,8 @@ enum MediaService {
         return wrote ? output : audio
     }
 
-    /// Places the new take on the original mouth movement. A take that runs
-    /// long is sped up to the original length. A short take is left at its
-    /// own pace so it does not drag.
+    /// Places the new take on the original mouth movement. Speed stays
+    /// between 0.75× and 1.5× so a line is never rushed or dragged.
     static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL) async -> (url: URL, start: Double) {
         let fallback = (url: take, start: max(0, windowStart))
         let aligned = try? await Task.detached(priority: .userInitiated) {
@@ -370,7 +369,7 @@ enum MediaService {
         let ratio = takeDuration / originalDuration
         var used = take
         var lead = takeSpeech.start
-        if ratio > 1.12 {
+        if ratio > 1.08 || ratio < 0.92 {
             let trimmed = try excerpt(takeSamples.values, rate: takeSamples.rate, from: max(0, takeSpeech.start - 0.03), to: takeSpeech.end + 0.04)
             let fitted = try renderFit(audio: trimmed, duration: originalDuration)
             used = fitted
