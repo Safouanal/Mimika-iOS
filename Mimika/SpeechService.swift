@@ -339,7 +339,7 @@ private actor LocalTranscriber {
     private func ready() async throws -> AsrManager {
         if let manager { return manager }
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .all
+        configuration.computeUnits = .cpuAndGPU
         configuration.allowLowPrecisionAccumulationOnGPU = true
         let models = try await AsrModels.downloadAndLoad(
             configuration: configuration,

@@ -205,7 +205,7 @@ enum SpeakerSplit {
 
     private static func modelConfiguration() -> MLModelConfiguration {
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .all
+        configuration.computeUnits = .cpuAndGPU
         configuration.allowLowPrecisionAccumulationOnGPU = true
         return configuration
     }

@@ -1093,6 +1093,9 @@ final class AppModel {
     }
 
     private func requestTranslation(source: Locale.Language, target: Locale.Language) async throws {
+        if source.maximalIdentifier == target.maximalIdentifier {
+            throw TranslationWaitFailed()
+        }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 translationContinuation = continuation
