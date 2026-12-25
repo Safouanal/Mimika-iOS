@@ -44,6 +44,7 @@ final class AppModel {
     var settingsFrom: AppScreen = .home
     var seenIntro = false
     var packs: Set<LangCode> = [.fr]
+    var appLanguage: LangCode = L10n.preferred()
     var profiles: [VoiceProfile] = []
     var usage = Usage(day: PlanLogic.dayKey(Date()), seconds: 0)
     var draft: Draft?
@@ -67,6 +68,7 @@ final class AppModel {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Mimika", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        L10n.language = appLanguage
         storeURL = base.appendingPathComponent("state.json")
         load()
         freeBytes = MediaService.availableVolumeBytes(at: base)
@@ -79,6 +81,12 @@ final class AppModel {
 
     func closeSettings() {
         screen = settingsFrom == .settings ? .home : settingsFrom
+    }
+
+    func setAppLanguage(_ code: LangCode) {
+        appLanguage = code
+        L10n.language = code
+        save()
     }
 
     func acceptPrivacy() {
@@ -102,7 +110,7 @@ final class AppModel {
     }
 
     func importVideo(from source: URL) async {
-        statusLine = "Copie locale…"
+        statusLine = text("import.copying")
         do {
             let accessed = source.startAccessingSecurityScopedResource()
             defer { if accessed { source.stopAccessingSecurityScopedResource() } }
@@ -174,14 +182,14 @@ final class AppModel {
         job = SavedJob(
             status: .running,
             steps: [
-                StepRecord(id: "probe", title: "Vidéo", detail: "Durée et taille.", state: "pending"),
-                StepRecord(id: "audio", title: "Son", detail: "Extraction du son.", state: "pending"),
-                StepRecord(id: "speech", title: "Transcription", detail: "Ce qui est dit, écrit sur l’appareil.", state: "pending"),
-                StepRecord(id: "split", title: "Langue", detail: "Langue repérée dans le texte.", state: "pending"),
-                StepRecord(id: "translate", title: "Traduction", detail: "Traduction vers la langue choisie.", state: "pending"),
-                StepRecord(id: "clone", title: "Voix", detail: "La voix de la vidéo, recréée sur l’iPhone.", state: "pending"),
-                StepRecord(id: "mix", title: "Montage", detail: "La voix d’origine est retirée.", state: "pending"),
-                StepRecord(id: "export", title: "Enregistrement", detail: "La vidéo doublée est enregistrée.", state: "pending")
+                StepRecord(id: "probe", title: text("step.probe"), detail: text("step.probe.detail"), state: "pending"),
+                StepRecord(id: "audio", title: text("step.audio"), detail: text("step.audio.detail"), state: "pending"),
+                StepRecord(id: "speech", title: text("step.speech"), detail: text("step.speech.detail"), state: "pending"),
+                StepRecord(id: "split", title: text("step.split"), detail: text("step.split.detail"), state: "pending"),
+                StepRecord(id: "translate", title: text("step.translate"), detail: text("step.translate.detail"), state: "pending"),
+                StepRecord(id: "clone", title: text("step.clone"), detail: text("step.clone.detail"), state: "pending"),
+                StepRecord(id: "mix", title: text("step.mix"), detail: text("step.mix.detail"), state: "pending"),
+                StepRecord(id: "export", title: text("step.export"), detail: text("step.export.detail"), state: "pending")
             ],
             error: nil,
             transcript: nil,
@@ -192,7 +200,7 @@ final class AppModel {
         )
         screen = .processing
         journal = []
-        note("Préparation lancée.")
+        note(text("job.started"))
         save()
         activeTask?.cancel()
         activeTask = Task { await runJob() }
@@ -208,7 +216,7 @@ final class AppModel {
         job?.status = .running
         job?.error = nil
         journal = []
-        note("Nouvel essai.")
+        note(text("job.retry"))
         save()
         activeTask?.cancel()
         activeTask = Task { await runJob() }
@@ -218,7 +226,7 @@ final class AppModel {
         guard job?.status == .running else { return }
         activeTask?.cancel()
         job?.status = .paused
-        statusLine = "En pause. Rien ne continue en arrière-plan."
+        statusLine = text("job.paused")
         save()
     }
 
@@ -268,24 +276,24 @@ final class AppModel {
             continuation?.resume()
         } catch {
             translationError = error.localizedDescription
-            note("Traduction : \(error.localizedDescription)")
+            note(text("job.trErr", error.localizedDescription))
             continuation?.resume(throwing: error)
         }
     }
 
     private func translateNow(_ session: TranslationSession) async throws {
-        note("Traduction : acceptez le téléchargement Apple s’il s’affiche.")
+        note(text("job.trAccept"))
         try await session.prepareTranslation()
-        note("Modèle de traduction prêt. \(pendingTexts.count) passage(s).")
+        note(text("job.trReady", pendingTexts.count))
         var results: [String] = []
-        for (index, text) in pendingTexts.enumerated() {
+        for (index, line) in pendingTexts.enumerated() {
             try Task.checkCancellation()
-            note("Traduction \(index + 1)/\(pendingTexts.count).")
+            note(text("job.trN", index + 1, pendingTexts.count))
             do {
-                let response = try await session.translate(text)
+                let response = try await session.translate(line)
                 results.append(response.targetText)
             } catch {
-                note("Passage \(index + 1) : \(error.localizedDescription)")
+                note(text("job.pass", index + 1, error.localizedDescription))
                 results.append("")
             }
         }
@@ -306,7 +314,7 @@ final class AppModel {
             audioURL = audio
             try set(&job, "audio", "done")
             let bytes = (try? FileManager.default.attributesOfItem(atPath: audio.path)[.size] as? NSNumber)?.intValue ?? 0
-            note("Audio extrait : \(bytes / 1024) Ko.")
+            note(text("job.audioSize", bytes / 1024))
 
             try set(&job, "speech", "active")
             let locale = Locale(identifier: (packs.contains(.fr) ? LangCode.fr : packs.first ?? .fr).localeIdentifier)
@@ -323,7 +331,7 @@ final class AppModel {
                 try set(&job, "speech", "done")
                 job.steps[2].detail = spoken.note
             } catch {
-                note("Transcription arrêtée : \(error.localizedDescription)")
+                note(text("job.speechStop", error.localizedDescription))
                 try set(&job, "speech", "skipped")
                 job.steps[2].detail = error.localizedDescription
             }
@@ -352,12 +360,12 @@ final class AppModel {
                         if case .language(let code) = segment.destination { return code.name }
                         return nil
                     }).sorted().joined(separator: ", ")
-                    note("Doublage visé : \(targets).")
+                    note(text("job.target", targets))
                     try set(&job, "split", "done")
-                    job.steps[3].detail = "Parts estimées d’après la longueur du texte, pas calées sur l’image."
+                    job.steps[3].detail = text("job.splitOk")
                 } else {
                     try set(&job, "split", "skipped")
-                    job.steps[3].detail = "Langue hors du lancement (français, anglais, allemand, espagnol, italien). Corrigez à la main."
+                    job.steps[3].detail = text("job.splitUnknown")
                 }
             } else {
                 try set(&job, "split", "skipped")
@@ -393,24 +401,25 @@ final class AppModel {
             }
             if lines.isEmpty {
                 try set(&job, "clone", "skipped")
-                job.steps[5].detail = "Pas de texte transcrit à prononcer."
+                job.steps[5].detail = text("job.noText")
                 try set(&job, "mix", "skipped")
-                job.steps[6].detail = "Aucun mixage : pas de piste clonée."
+                job.steps[6].detail = text("job.noMix")
             } else {
                 do {
                     if !didTranslate {
-                        let reason = translationError ?? "La traduction n’a pas modifié le texte."
-                        note("\(reason) La voix clonée prononce le texte d’origine.")
+                        let reason = translationError ?? text("job.sameText")
+                        note(text("job.speakSource", reason))
                     }
-                    note("Découpe de la voix de référence.")
-                    job.steps[5].detail = "Téléchargement du modèle PocketTTS si c’est le premier passage. La vidéo reste sur l’iPhone."
+                    note(text("job.reference"))
+                    job.steps[5].detail = text("job.voiceWait")
                     self.job = job
                     let reference = try await CloneEngine.shared.referenceClip(from: audio)
                     var clips: [(start: Double, audio: URL)] = []
                     var placed: [LangCode: Double] = [:]
                     for (index, line) in lines.enumerated() {
-                        note("Voix \(index + 1)/\(lines.count), \(line.language.name).")
-                        job.steps[5].detail = "Voix \(index + 1)/\(lines.count), \(line.language.name)."
+                        let voiceLine = text("job.voiceN", index + 1, lines.count, line.language.displayName(in: appLanguage))
+                        note(voiceLine)
+                        job.steps[5].detail = voiceLine
                         self.job = job
                         let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language)
                         let at = max(line.start, placed[line.language] ?? line.start)
@@ -419,19 +428,19 @@ final class AppModel {
                         placed[line.language] = at + max(0.2, spoken.isFinite ? spoken : 0.2)
                     }
                     try set(&job, "clone", "done")
-                    job.steps[5].detail = "Voix clonée sur l’appareil avec PocketTTS. La ressemblance n’est pas mesurée."
+                    job.steps[5].detail = text("job.voiceDone")
                     try set(&job, "mix", "active")
-                    note("Mixage de la piste clonée.")
+                    note(text("job.mixing"))
                     dubbed = try await MediaService.mix(video: videoURL, clips: clips)
                     job.producedVoice = true
                     try set(&job, "mix", "done")
-                    job.steps[6].detail = "Voix d’origine coupée. On n’entend que la voix clonée."
+                    job.steps[6].detail = text("job.mixDone")
                 } catch {
-                    note("Clonage : \(error.localizedDescription)")
+                    note(text("job.cloneFail", error.localizedDescription))
                     try set(&job, "clone", "skipped")
                     job.steps[5].detail = error.localizedDescription
                     try set(&job, "mix", "skipped")
-                    job.steps[6].detail = "Mixage annulé : la voix clonée n’a pas été produite."
+                    job.steps[6].detail = text("job.mixCancel")
                     job.producedVoice = false
                 }
             }
@@ -446,7 +455,7 @@ final class AppModel {
             job.status = .ready
             self.job = job
             self.draft = draft
-            statusLine = job.producedVoice ? "Vidéo avec la voix clonée enregistrée." : "Plan enregistré. Aucune piste clonée."
+            statusLine = job.producedVoice ? text("job.savedVoice") : text("job.savedNone")
             save()
             notifyIfNeeded()
         } catch is CancellationError {
@@ -474,12 +483,12 @@ final class AppModel {
             return "\(segment.language.rawValue)->\(target)"
         })
         if groups.isEmpty {
-            job.steps[4].detail = "Aucune destination ne demande une traduction."
+            job.steps[4].detail = text("job.noDest")
             try set(&job, "translate", "skipped")
             return false
         }
         guard #available(iOS 18, *) else {
-            job.steps[4].detail = "La traduction système demande iOS 18."
+            job.steps[4].detail = text("job.need18")
             try set(&job, "translate", "skipped")
             return false
         }
@@ -492,14 +501,14 @@ final class AppModel {
             let from = Locale.Language(identifier: source.rawValue)
             let to = Locale.Language(identifier: target.rawValue)
             let status = await availability.status(from: from, to: to)
-            note("Paire \(source.rawValue) → \(target.rawValue) : \(Self.statusName(status)).")
+            note(text("job.pair", source.displayName(in: appLanguage), target.displayName(in: appLanguage), Self.statusName(status)))
             var pieces: [(index: Int, text: String)] = []
             for index in indexes {
                 pieces.append(contentsOf: Self.speechPieces(draft.segments[index].text, limit: 400).map { (index, $0) })
             }
             pendingTexts = pieces.map(\.text)
             pendingResults = []
-            job.steps[4].detail = "\(source.name) → \(target.name). Acceptez le modèle Apple s’il est demandé."
+            job.steps[4].detail = text("job.accept", source.displayName(in: appLanguage), target.displayName(in: appLanguage))
             self.job = job
             do {
                 try await requestTranslation(source: from, target: to)
@@ -507,7 +516,7 @@ final class AppModel {
                 throw CancellationError()
             } catch {
                 translationError = error.localizedDescription
-                note("Session \(source.rawValue) → \(target.rawValue) : \(error.localizedDescription)")
+                note(text("job.session", source.displayName(in: appLanguage), target.displayName(in: appLanguage), error.localizedDescription))
                 continue
             }
             var rebuilt: [Int: [String]] = [:]
@@ -522,21 +531,21 @@ final class AppModel {
             }
         }
         if translated == 0 {
-            job.steps[4].detail = translationError ?? "Paire de langues non prête dans Traduction, ou la session système n’a pas répondu."
+            job.steps[4].detail = translationError ?? text("job.pairFail")
             try set(&job, "translate", "skipped")
             return false
         }
-        job.steps[4].detail = "Texte traduit par le modèle Apple, sur l’appareil."
+        job.steps[4].detail = text("job.translated")
         try set(&job, "translate", "done")
         return true
     }
 
     private static func statusName(_ status: LanguageAvailability.Status) -> String {
         switch status {
-        case .installed: "installée"
-        case .supported: "à télécharger"
-        case .unsupported: "non proposée"
-        @unknown default: "inconnue"
+        case .installed: L10n.t("job.installed")
+        case .supported: L10n.t("job.supported")
+        case .unsupported: L10n.t("job.unsupported")
+        @unknown default: L10n.t("job.unknown")
         }
     }
 
@@ -569,7 +578,7 @@ final class AppModel {
 
     private struct TranslationWaitFailed: LocalizedError {
         var errorDescription: String? {
-            "Traduction Apple sans réponse. Acceptez le téléchargement de la langue, puis relancez."
+            L10n.t("job.trTimeout")
         }
     }
 
@@ -685,10 +694,10 @@ final class AppModel {
 
     private func label(_ state: String) -> String {
         switch state {
-        case "active": "en cours"
-        case "done": "terminée"
-        case "skipped": "passée"
-        default: state
+        case "active": text("mark.active")
+        case "done": text("mark.done")
+        case "skipped": text("mark.skipped")
+        default: text("mark.pending")
         }
     }
 
@@ -710,6 +719,7 @@ final class AppModel {
         var seenIntro: Bool
         var screen: AppScreen
         var packs: [LangCode]
+        var appLanguage: LangCode?
         var profiles: [VoiceProfile]
         var usage: Usage
         var draft: Draft?
@@ -723,6 +733,7 @@ final class AppModel {
             seenIntro: seenIntro,
             screen: screen,
             packs: Array(packs),
+            appLanguage: appLanguage,
             profiles: profiles,
             usage: usage,
             draft: draft,
@@ -741,6 +752,10 @@ final class AppModel {
         seenIntro = snapshot.seenIntro
         screen = snapshot.screen
         packs = Set(snapshot.packs)
+        if let language = snapshot.appLanguage {
+            appLanguage = language
+        }
+        L10n.language = appLanguage
         profiles = snapshot.profiles
         usage = snapshot.usage
         draft = snapshot.draft

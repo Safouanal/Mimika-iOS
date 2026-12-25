@@ -15,20 +15,13 @@ enum SpeechEngineError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .needsOS26:
-            "La transcription longue nécessite iOS 26. Vous pouvez encore indiquer les langues à la main."
-        case .unavailable:
-            "La transcription sur l’appareil n’est pas disponible ici."
-        case .localeUnsupported:
-            "Cette langue de transcription n’est pas proposée par le système sur cet iPhone."
-        case .assetMissing:
-            "Le modèle de transcription du système n’est pas installé."
-        case .empty:
-            "Aucune parole n’a été reconnue."
-        case .denied:
-            "L’accès à la reconnaissance vocale a été refusé. Autorisez-le dans Réglages > Mimika."
-        case .detail(let text):
-            text
+        case .needsOS26: L10n.t("speech.os26")
+        case .unavailable: L10n.t("speech.unavailable")
+        case .localeUnsupported: L10n.t("speech.locale")
+        case .assetMissing: L10n.t("speech.asset")
+        case .empty: L10n.t("speech.empty")
+        case .denied: L10n.t("speech.denied")
+        case .detail(let text): text
         }
     }
 }
@@ -41,32 +34,32 @@ enum SpeechEngine {
 
     static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> Outcome {
         #if targetEnvironment(simulator)
-        await progress("Simulateur : la dictée Apple n’existe pas. Modèle local.")
+        await progress(L10n.t("speech.sim"))
         let text = try await LocalTranscriber.shared.transcribe(url: audioURL, progress: progress)
-        return Outcome(text: text, note: "Dictée locale FluidAudio. Le simulateur n’a pas la dictée Apple.")
+        return Outcome(text: text, note: L10n.t("speech.simNote"))
         #else
-        await progress("Demande d’accès à la dictée…")
+        await progress(L10n.t("speech.ask"))
         do {
             try await authorize()
             if #available(iOS 26, *), SpeechTranscriber.isAvailable {
                 do {
-                    await progress("Modèle de dictée longue, sur l’appareil…")
+                    await progress(L10n.t("speech.long"))
                     let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
-                    return Outcome(text: text, note: "Transcription longue, modèle du système sur l’appareil.")
+                    return Outcome(text: text, note: L10n.t("speech.longNote"))
                 } catch SpeechEngineError.empty {
-                    await progress("Moteur long : aucune parole.")
+                    await progress(L10n.t("speech.longEmpty"))
                 } catch {
                     await progress("Moteur long : \(error.localizedDescription)")
                 }
             } else {
-                await progress("Moteur long indisponible. Dictée par extraits…")
+                await progress(L10n.t("speech.longDown"))
             }
             return try await FileTranscriber.transcribe(audioURL: audioURL, preferred: locale, progress: progress)
         } catch {
-            await progress("Dictée Apple impossible. Modèle local…")
+            await progress(L10n.t("speech.appleDown"))
             do {
                 let text = try await LocalTranscriber.shared.transcribe(url: audioURL, progress: progress)
-                return Outcome(text: text, note: "Dictée locale FluidAudio. Le service Apple n’a pas abouti.")
+                return Outcome(text: text, note: L10n.t("speech.localNote"))
             } catch let local {
                 throw SpeechEngineError.detail("Apple : \(error.localizedDescription)\nLocal : \(local.localizedDescription)")
             }
@@ -95,7 +88,7 @@ enum SpeechEngine {
 private enum Transcriber26 {
     static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> String {
         guard SpeechTranscriber.isAvailable else { throw SpeechEngineError.unavailable }
-        await progress("Vérification de la langue du modèle…")
+        await progress(L10n.t("speech.check"))
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechEngineError.localeUnsupported
         }
@@ -104,7 +97,7 @@ private enum Transcriber26 {
         case .installed:
             break
         case .supported:
-            await progress("Téléchargement du modèle de dictée Apple…")
+            await progress(L10n.t("speech.download"))
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await request.downloadAndInstall()
             }
@@ -120,7 +113,7 @@ private enum Transcriber26 {
         }
 
         let audioFile = try AVAudioFile(forReading: audioURL)
-        await progress("Lecture de la piste…")
+        await progress(L10n.t("speech.read"))
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let collected = collect(transcriber)
         do {
@@ -160,39 +153,39 @@ private enum FileTranscriber {
             for locale in locales {
                 let name = locale.identifier(.bcp47)
                 guard let recognizer = SFSpeechRecognizer(locale: locale) else {
-                    let line = "\(name) : pas de moteur."
+                    let line = L10n.f("speech.noEngine", L10n.language, [name])
                     reasons.append(line)
                     await progress(line)
                     continue
                 }
-                let mode = onDevice ? "sur l’appareil" : "réseau Apple"
+                let mode = onDevice ? L10n.t("speech.device") : L10n.t("speech.network")
                 if onDevice && !recognizer.supportsOnDeviceRecognition {
-                    let line = "\(name) : pas de dictée sur l’appareil."
+                    let line = L10n.f("speech.noOnDevice", L10n.language, [name])
                     reasons.append(line)
                     await progress(line)
                     continue
                 }
                 if !recognizer.isAvailable {
-                    let line = "\(name) (\(mode)) : moteur indisponible."
+                    let line = L10n.f("speech.engineDown", L10n.language, [name, mode])
                     reasons.append(line)
                     await progress(line)
                     lastError = SpeechEngineError.detail(line)
                     continue
                 }
-                await progress("\(name) (\(mode)) : extrait en cours.")
+                await progress(L10n.f("speech.chunking", L10n.language, [name, mode]))
                 do {
                     let text = try await chunks(audioURL: audioURL, locale: locale, onDevice: onDevice, progress: progress)
                     if !text.isEmpty {
                         let note = onDevice
-                            ? "Dictée sur l’appareil (\(name), par extraits)."
-                            : "Dictée Apple hors de l’app : le modèle local n’était pas disponible. Ce n’est pas un serveur Mimika."
+                            ? L10n.f("speech.noteDevice", L10n.language, [name])
+                            : L10n.t("speech.noteOff")
                         return SpeechEngine.Outcome(text: text, note: note)
                     }
-                    let line = "\(name) (\(mode)) : aucune parole reconnue."
+                    let line = L10n.f("speech.noWords", L10n.language, [name, mode])
                     reasons.append(line)
                     await progress(line)
                 } catch {
-                    let line = "\(name) (\(mode)) : \(error.localizedDescription)"
+                    let line = L10n.f("speech.fail", L10n.language, [name, mode, error.localizedDescription])
                     reasons.append(line)
                     await progress(line)
                     lastError = error
@@ -220,7 +213,7 @@ private enum FileTranscriber {
         let count = max(1, Int(ceil(duration / 40)))
         var parts: [String] = []
         while start < duration - 0.05 {
-            await progress("Extrait \(index)/\(count)…")
+            await progress(L10n.f("speech.extract", L10n.language, [index, count]))
             let length = min(40, duration - start)
             let piece = try await exportSlice(asset: asset, start: start, seconds: length)
             let text = try await recognize(url: piece, locale: locale, onDevice: onDevice)
@@ -251,7 +244,7 @@ private enum FileTranscriber {
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: 45_000_000_000)
-                throw SpeechEngineError.detail("Aucune réponse de la dictée après 45 s.")
+                throw SpeechEngineError.detail(L10n.t("speech.timeout"))
             }
             let value = try await group.next() ?? ""
             group.cancelAll()
@@ -320,9 +313,9 @@ private actor LocalTranscriber {
     private var manager: AsrManager?
 
     func transcribe(url: URL, progress: @escaping @MainActor (String) -> Void) async throws -> String {
-        await progress("Modèle de dictée local : téléchargement la première fois.")
+        await progress(L10n.t("speech.localFirst"))
         let engine = try await ready()
-        await progress("Dictée locale en cours.")
+        await progress(L10n.t("speech.localNow"))
         var state = TdtDecoderState.make()
         let result = try await engine.transcribe(url, decoderState: &state)
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)

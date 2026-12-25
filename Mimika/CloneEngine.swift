@@ -8,10 +8,8 @@ enum CloneEngineError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .empty:
-            "Le modèle n’a pas produit d’audio."
-        case .noSpeech:
-            "Aucun passage traduit à dire avec la voix clonée."
+        case .empty: L10n.t("clone.empty")
+        case .noSpeech: L10n.t("clone.noSpeech")
         }
     }
 }

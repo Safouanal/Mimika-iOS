@@ -11,11 +11,11 @@ enum MediaError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: "Cette vidéo ne peut pas être lue."
-        case .noDuration: "La durée de cette vidéo n’est pas lisible."
-        case .noAudio: "Aucune piste audio n’a été trouvée."
-        case .exportFailed: "L’extraction audio a échoué."
-        case .tooLarge: "Le fichier dépasse 2 Go. Choisissez un extrait plus court."
+        case .unreadable: L10n.t("media.unreadable")
+        case .noDuration: L10n.t("media.noDuration")
+        case .noAudio: L10n.t("media.noAudio")
+        case .exportFailed: L10n.t("media.exportFailed")
+        case .tooLarge: L10n.t("media.tooLarge")
         case .message(let text): text
         }
     }
@@ -102,7 +102,7 @@ enum MediaService {
         }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
         let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
-        var lastError = "L’export de la vidéo doublée a échoué."
+        var lastError = L10n.t("media.exportDub")
         for preset in presets {
             guard let session = AVAssetExportSession(asset: composition, presetName: preset) else { continue }
             let parameters = AVMutableAudioMixInputParameters(track: voice)

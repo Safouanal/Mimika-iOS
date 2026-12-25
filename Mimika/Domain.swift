@@ -3,15 +3,47 @@ import Foundation
 enum LangCode: String, CaseIterable, Codable, Identifiable {
     case fr, en, de, es, it
     var id: String { rawValue }
-    var name: String {
+    var nativeName: String {
         switch self {
         case .fr: "Français"
-        case .en: "Anglais"
-        case .de: "Allemand"
-        case .es: "Espagnol"
-        case .it: "Italien"
+        case .en: "English"
+        case .de: "Deutsch"
+        case .es: "Español"
+        case .it: "Italiano"
         }
     }
+
+    func displayName(in ui: LangCode) -> String {
+        switch (ui, self) {
+        case (.fr, .fr): "Français"
+        case (.fr, .en): "Anglais"
+        case (.fr, .de): "Allemand"
+        case (.fr, .es): "Espagnol"
+        case (.fr, .it): "Italien"
+        case (.en, .fr): "French"
+        case (.en, .en): "English"
+        case (.en, .de): "German"
+        case (.en, .es): "Spanish"
+        case (.en, .it): "Italian"
+        case (.de, .fr): "Französisch"
+        case (.de, .en): "Englisch"
+        case (.de, .de): "Deutsch"
+        case (.de, .es): "Spanisch"
+        case (.de, .it): "Italienisch"
+        case (.es, .fr): "Francés"
+        case (.es, .en): "Inglés"
+        case (.es, .de): "Alemán"
+        case (.es, .es): "Español"
+        case (.es, .it): "Italiano"
+        case (.it, .fr): "Francese"
+        case (.it, .en): "Inglese"
+        case (.it, .de): "Tedesco"
+        case (.it, .es): "Spagnolo"
+        case (.it, .it): "Italiano"
+        }
+    }
+
+    var name: String { displayName(in: L10n.language) }
     var localeIdentifier: String {
         switch self {
         case .fr: "fr-FR"
@@ -167,11 +199,11 @@ enum PlanLogic {
     }
 
     static func uncalibratedEstimate(_ duration: Double) -> String {
-        return "Vidéo de \(formatDuration(duration)). Le doublage peut prendre plus longtemps que la lecture."
+        return L10n.f("duration.estimate", L10n.language, [formatDuration(duration)])
     }
 
     static func formatDuration(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "durée inconnue" }
+        guard seconds.isFinite, seconds >= 0 else { return L10n.t("duration.unknown") }
         let total = Int(seconds.rounded())
         let h = total / 3600
         let m = (total % 3600) / 60
