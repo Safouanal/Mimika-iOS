@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Vision
 
 enum MediaError: LocalizedError {
     case unreadable
@@ -389,15 +390,17 @@ enum MediaService {
 
     /// Places the new take on the original mouth movement. Speed is chosen
     /// once for the whole conversation, so this only lines up the start.
-    static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL) async -> (url: URL, start: Double) {
+    /// `mouthAt` is a Vision lip opening. It may nudge the take by at most
+    /// 0.12s, and only when that opening is already close to the voice.
+    static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double? = nil) async -> (url: URL, start: Double) {
         let fallback = (url: take, start: max(0, windowStart))
         let aligned = try? await Task.detached(priority: .userInitiated) {
-            try Self.alignTakeSync(original: original, windowStart: windowStart, windowEnd: windowEnd, take: take)
+            try Self.alignTakeSync(original: original, windowStart: windowStart, windowEnd: windowEnd, take: take, mouthAt: mouthAt)
         }.value
         return aligned ?? fallback
     }
 
-    private static func alignTakeSync(original: URL, windowStart: Double, windowEnd: Double, take: URL) throws -> (url: URL, start: Double) {
+    private static func alignTakeSync(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double?) throws -> (url: URL, start: Double) {
         let originalSamples = try readSamples(url: original, from: windowStart, to: windowEnd)
         let takeSamples = try readSamples(url: take, from: 0, to: nil)
         guard originalSamples.values.count > 800, takeSamples.values.count > 800 else {
@@ -417,6 +420,13 @@ enum MediaService {
             placedAt: start
         )
         start = max(0, start + nudge)
+        if let mouth = mouthAt {
+            let spokenAt = start + lead
+            let delta = min(0.12, max(-0.12, mouth - spokenAt))
+            if abs(delta) >= 0.02 {
+                start = max(0, start + delta)
+            }
+        }
         return (used, start)
     }
 
@@ -541,6 +551,84 @@ enum MediaService {
             index += hop
         }
         return frames
+    }
+
+    /// Samples the video and measures how open each mouth is. The face whose
+    /// lips are the most open is treated as the person speaking in that frame.
+    static func mouthCues(video: URL, windows: [(start: Double, end: Double)]) async -> [(time: Double, open: Float)] {
+        let times = sampleTimes(windows: windows)
+        guard !times.isEmpty else { return [] }
+        let asset = AVURLAsset(url: video)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.04, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.04, preferredTimescale: 600)
+        var cues: [(time: Double, open: Float)] = []
+        let request = VNDetectFaceLandmarksRequest()
+        for await result in generator.images(for: times) {
+            guard case .success(_, let image, let actual) = result else { continue }
+            let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+            guard (try? handler.perform([request])) != nil, let faces = request.results else { continue }
+            guard let open = faces.compactMap({ mouthAperture($0) }).max(), open > 0 else { continue }
+            cues.append((actual.seconds, open))
+        }
+        return cues.sorted { $0.time < $1.time }
+    }
+
+    /// The lip opening nearest `time`, if one starts within 0.16s.
+    static func mouthOnset(_ cues: [(time: Double, open: Float)], near time: Double) -> Double? {
+        let nearby = cues.filter { abs($0.time - time) < 0.45 }.sorted { $0.time < $1.time }
+        guard nearby.count >= 3 else { return nil }
+        let values = nearby.map(\.open).sorted()
+        let quiet = values[values.count / 3]
+        let loud = values[(values.count * 3) / 4]
+        guard loud - quiet > 0.012 else { return nil }
+        let gate = quiet + (loud - quiet) * 0.45
+        var best: Double?
+        var bestDistance = 0.16
+        for index in 1..<nearby.count {
+            let previous = nearby[index - 1]
+            let current = nearby[index]
+            guard previous.open < gate, current.open >= gate else { continue }
+            let distance = abs(current.time - time)
+            guard distance < bestDistance else { continue }
+            bestDistance = distance
+            best = current.time
+        }
+        return best
+    }
+
+    private static func sampleTimes(windows: [(start: Double, end: Double)]) -> [CMTime] {
+        let spans = windows.filter { $0.end > $0.start + 0.2 }.sorted { $0.start < $1.start }
+        var merged: [(Double, Double)] = []
+        for span in spans {
+            if let last = merged.last, span.start <= last.1 + 0.2 {
+                merged[merged.count - 1].1 = max(last.1, span.end)
+            } else {
+                merged.append((span.start, span.end))
+            }
+        }
+        let total = merged.reduce(0.0) { $0 + ($1.1 - $1.0) }
+        guard total > 0.2 else { return [] }
+        let step = max(0.12, total / 700)
+        var times: [CMTime] = []
+        for span in merged {
+            var cursor = span.0
+            while cursor < span.1 {
+                times.append(CMTime(seconds: cursor, preferredTimescale: 600))
+                cursor += step
+            }
+        }
+        return times
+    }
+
+    private static func mouthAperture(_ face: VNFaceObservation) -> Float? {
+        let region = face.landmarks?.innerLips ?? face.landmarks?.outerLips
+        guard let region, region.pointCount >= 4 else { return nil }
+        let ys = region.normalizedPoints.map(\.y)
+        guard let low = ys.min(), let high = ys.max() else { return nil }
+        return high - low
     }
 
 }

@@ -28,9 +28,16 @@ enum SpeechEngineError: LocalizedError {
 }
 
 enum SpeechEngine {
+    struct TimedPhrase: Sendable {
+        var text: String
+        var start: Double
+        var end: Double
+    }
+
     struct Outcome {
         var text: String
         var note: String
+        var phrases: [TimedPhrase] = []
     }
 
     static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> Outcome {
@@ -45,8 +52,8 @@ enum SpeechEngine {
             if #available(iOS 26, *), SpeechTranscriber.isAvailable {
                 do {
                     await progress(L10n.t("speech.long"))
-                    let text = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
-                    return Outcome(text: text, note: L10n.t("speech.longNote"))
+                    let spoken = try await Transcriber26.transcribe(audioURL: audioURL, locale: locale, progress: progress)
+                    return Outcome(text: spoken.text, note: L10n.t("speech.longNote"), phrases: spoken.phrases)
                 } catch SpeechEngineError.empty {
                     await progress(L10n.t("speech.longEmpty"))
                 } catch {
@@ -149,13 +156,18 @@ enum SpeechEngine {
 
 @available(iOS 26, *)
 private enum Transcriber26 {
-    static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> String {
+    static func transcribe(audioURL: URL, locale: Locale, progress: @escaping @MainActor (String) -> Void) async throws -> (text: String, phrases: [SpeechEngine.TimedPhrase]) {
         guard SpeechTranscriber.isAvailable else { throw SpeechEngineError.unavailable }
         await progress(L10n.t("speech.check"))
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechEngineError.localeUnsupported
         }
-        let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
+        let transcriber = SpeechTranscriber(
+            locale: supported,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
         switch await AssetInventory.status(forModules: [transcriber]) {
         case .installed:
             break
@@ -187,23 +199,42 @@ private enum Transcriber26 {
             }
         } catch {
             await analyzer.cancelAndFinishNow()
-            _ = try? await collected
+            _ = await collected
             throw error
         }
-        let text = try await collected
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = await collected
+        let trimmed = spoken.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SpeechEngineError.empty }
-        return trimmed
+        return (text: trimmed, phrases: spoken.phrases)
     }
 
-    static func collect(_ transcriber: SpeechTranscriber) async throws -> String {
+    static func collect(_ transcriber: SpeechTranscriber) async -> (text: String, phrases: [SpeechEngine.TimedPhrase]) {
         var result = AttributedString()
+        var phrases: [SpeechEngine.TimedPhrase] = []
         for await partial in transcriber.results {
-            if partial.isFinal {
-                result += partial.text
+            guard partial.isFinal else { continue }
+            result += partial.text
+            var timed = 0
+            for run in partial.text.runs {
+                let piece = String(partial.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !piece.isEmpty, let range = run.audioTimeRange else { continue }
+                let start = range.start.seconds
+                let end = range.end.seconds
+                guard start.isFinite, end.isFinite, end > start + 0.02 else { continue }
+                phrases.append(SpeechEngine.TimedPhrase(text: piece, start: start, end: end))
+                timed += 1
+            }
+            if timed == 0 {
+                let piece = String(partial.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                let range = partial.range
+                let start = range.start.seconds
+                let end = range.end.seconds
+                if !piece.isEmpty, start.isFinite, end.isFinite, end > start + 0.02 {
+                    phrases.append(SpeechEngine.TimedPhrase(text: piece, start: start, end: end))
+                }
             }
         }
-        return String(result.characters)
+        return (String(result.characters), phrases)
     }
 }
 

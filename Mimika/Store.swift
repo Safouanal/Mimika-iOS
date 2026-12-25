@@ -683,6 +683,7 @@ final class AppModel {
             try set(&job, "speech", "active")
             let locale = Locale(identifier: (packs.contains(.fr) ? LangCode.fr : packs.first ?? .fr).localeIdentifier)
             var transcript = ""
+            var heardPhrases: [SpeechEngine.TimedPhrase] = []
             do {
                 let spoken = try await SpeechEngine.transcribe(audioURL: audio, locale: locale) { note in
                     self.note(note)
@@ -691,6 +692,7 @@ final class AppModel {
                     self.job = job
                 }
                 transcript = spoken.text
+                heardPhrases = spoken.phrases
                 job.transcript = transcript
                 try set(&job, "speech", "done")
                 detail(&job, "speech", spoken.note)
@@ -833,6 +835,12 @@ final class AppModel {
                 let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
                 let anchor = segment.end > segment.start ? segment.start : start
                 let span = max(0.4, timedLine ? segment.end - segment.start : window)
+                if let timed = Self.phraseWindows(phrases: heardPhrases, count: pieces.count, start: anchor, end: anchor + span),
+                   timed.count == pieces.count {
+                    return zip(pieces, timed).map { piece, window in
+                        SpokenLine(start: window.start, end: window.end, text: piece, language: spokenLanguage, speaker: speaker)
+                    }
+                }
                 let weights = pieces.map { Double(max(1, $0.count)) }
                 let total = max(1, weights.reduce(0, +))
                 var pieceStart = anchor
@@ -923,6 +931,11 @@ final class AppModel {
                         (url: paced.indices.contains(index) ? paced[index] : item.url, line: item.line)
                     }
                     try set(&job, "lips", "active")
+                    detail(&job, "lips", text("job.lipsVision"))
+                    let cues = await MediaService.mouthCues(
+                        video: videoURL,
+                        windows: pacedClips.map { (start: $0.line.start, end: $0.line.end) }
+                    )
                     let canLock = pacedClips.contains { $0.line.end > $0.line.start + 0.2 }
                     var clips: [(start: Double, end: Double, audio: URL)] = []
                     var proposals: [(start: Double, audio: URL, fallbackStart: Double, fallbackAudio: URL, window: Double)] = []
@@ -937,7 +950,8 @@ final class AppModel {
                                 original: audio,
                                 windowStart: item.line.start,
                                 windowEnd: item.line.end,
-                                take: item.url
+                                take: item.url,
+                                mouthAt: MediaService.mouthOnset(cues, near: item.line.start)
                             )
                             proposals.append((aligned.start, aligned.url, item.line.start, item.url, window))
                             tail = max(tail, item.line.end)
@@ -1144,6 +1158,29 @@ final class AppModel {
         case .unsupported: L10n.t("job.unsupported")
         @unknown default: L10n.t("job.unknown")
         }
+    }
+
+    /// Uses SpeechAnalyzer word times when they cover this passage.
+    /// Otherwise the caller keeps the even split.
+    static func phraseWindows(phrases: [SpeechEngine.TimedPhrase], count: Int, start: Double, end: Double) -> [(start: Double, end: Double)]? {
+        guard count > 0, end > start else { return nil }
+        let inside = phrases
+            .filter { $0.end > start + 0.02 && $0.start < end - 0.02 }
+            .sorted { $0.start < $1.start }
+        guard !inside.isEmpty else { return nil }
+        var groups: [(start: Double, end: Double)] = []
+        let size = Double(inside.count) / Double(count)
+        for index in 0..<count {
+            let lower = min(inside.count - 1, Int((Double(index) * size).rounded(.down)))
+            let upper = min(inside.count, max(lower + 1, Int((Double(index + 1) * size).rounded(.down))))
+            let slice = inside[lower..<upper]
+            guard let first = slice.first, let last = slice.last else { return nil }
+            let pieceStart = max(start, first.start)
+            let pieceEnd = min(end, max(pieceStart + 0.25, last.end))
+            groups.append((pieceStart, pieceEnd))
+        }
+        guard groups.count == count else { return nil }
+        return groups
     }
 
     static func speechPieces(_ text: String, limit: Int = 240) -> [String] {
