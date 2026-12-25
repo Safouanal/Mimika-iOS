@@ -668,15 +668,9 @@ final class AppModel {
                     detail(&job, "voices", text("job.voicesNone"))
                     try set(&job, "voices", "skipped")
                 } else if !transcript.isEmpty {
-                    let grouped = Dictionary(grouping: found, by: \.speaker)
-                    let weighted = grouped.keys.sorted().map { speaker in
-                        let owned = grouped[speaker] ?? []
-                        let begin = owned.map(\.start).min() ?? 0
-                        let spoken = owned.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
-                        return SpeakerSplit.Turn(speaker: speaker, start: begin, end: begin + max(0.4, spoken))
-                    }.sorted { $0.start < $1.start }
-                    let parts = SpeakerSplit.apportion(transcript, across: weighted)
-                    let built = Self.timedSegments(turns: weighted, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
+                    let ordered = found.sorted { $0.start < $1.start }
+                    let parts = SpeakerSplit.apportion(transcript, across: ordered)
+                    let built = Self.timedSegments(turns: ordered, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
                     if built.isEmpty {
                         note(text("job.turnEmpty"))
                         detail(&job, "voices", text("job.turnEmpty"))

@@ -26,25 +26,48 @@ enum SpeakerSplit {
             let diarizer = DiarizerManager(config: config)
             diarizer.initialize(models: models)
             let samples = try AudioConverter().resampleAudioFile(url)
-            let windows = speechWindows(samples)
-            feed?.set(String(format: L10n.t("inspect.windows"), windows.count))
+            let regions = speechRegions(samples)
+            let probes = probeClips(regions)
+            feed?.set(String(format: L10n.t("inspect.windows"), probes.count))
             var embedded: [(Turn, [Float])] = []
-            for (index, window) in windows.enumerated() {
+            for (index, window) in probes.enumerated() {
                 try await feed?.checkpoint()
                 if index % 2 == 0 {
-                    feed?.set(String(format: L10n.t("inspect.embed"), index + 1, windows.count))
+                    feed?.set(String(format: L10n.t("inspect.embed"), index + 1, probes.count))
                 }
-                let start = Int(window.start * 16_000)
-                let end = min(samples.count, Int(window.end * 16_000))
-                guard end - start >= 16_000 * 2 else { continue }
-                let clip = Array(samples[start..<end])
-                guard let embedding = try? diarizer.extractSpeakerEmbedding(from: clip), embedding.count > 8 else { continue }
-                embedded.append((window, normalize(embedding)))
+                if let embedding = embedClip(window, samples: samples, diarizer: diarizer) {
+                    embedded.append((window, embedding))
+                }
             }
             try await feed?.checkpoint()
             feed?.set(L10n.t("inspect.cluster"))
-            let clustered = cluster(embedded)
-            if !clustered.isEmpty { return clustered }
+            let centers = identities(embedded)
+            if centers.isEmpty {
+                return (try? await offline(url: url, threshold: 0.55)) ?? []
+            }
+            var labeled: [Turn] = []
+            for (index, region) in regions.enumerated() {
+                try await feed?.checkpoint()
+                if index % 2 == 0 {
+                    feed?.set(String(format: L10n.t("inspect.assign"), index + 1, regions.count))
+                }
+                let speaker: String
+                if let embedding = embedClip(region, samples: samples, diarizer: diarizer) {
+                    speaker = nearestSpeaker(embedding, centers: centers)
+                } else if let neighbor = labeled.min(by: {
+                    abs((($0.start + $0.end) / 2) - ((region.start + region.end) / 2))
+                        < abs((($1.start + $1.end) / 2) - ((region.start + region.end) / 2))
+                }) {
+                    speaker = neighbor.speaker
+                } else {
+                    speaker = centers[0].speaker
+                }
+                labeled.append(Turn(speaker: speaker, start: region.start, end: region.end))
+            }
+            let isolated = merged(labeled.map {
+                TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
+            })
+            if !isolated.isEmpty { return isolated }
             return (try? await offline(url: url, threshold: 0.55)) ?? []
         }.value
     }
@@ -53,7 +76,7 @@ enum SpeakerSplit {
         try await separate(url: url)
     }
 
-    private static func speechWindows(_ samples: [Float]) -> [Turn] {
+    private static func speechRegions(_ samples: [Float]) -> [Turn] {
         let frame = 480
         guard samples.count > frame * 20 else { return [] }
         var energy: [Float] = []
@@ -93,30 +116,50 @@ enum SpeakerSplit {
         if let start = open, energy.count - start >= 16 {
             regions.append(Turn(speaker: "", start: Double(start) * 0.03, end: Double(energy.count) * 0.03))
         }
-        var slices: [Turn] = []
-        for region in regions {
-            var cursor = region.start
-            while cursor + 2.4 <= region.end && slices.count < 28 {
-                slices.append(Turn(speaker: "", start: cursor, end: min(region.end, cursor + 3.2)))
-                cursor += 3.2
-            }
-        }
-        if slices.isEmpty {
+        if regions.isEmpty {
             let seconds = Double(samples.count) / 16_000
             var cursor = 0.0
-            while cursor + 2.4 < seconds, slices.count < 12 {
-                slices.append(Turn(speaker: "", start: cursor, end: min(seconds, cursor + 3.2)))
+            while cursor + 2.4 < seconds, regions.count < 8 {
+                regions.append(Turn(speaker: "", start: cursor, end: min(seconds, cursor + 3.2)))
                 cursor += max(3.2, seconds / 8)
             }
         }
-        if slices.count > 24 {
-            let step = Double(slices.count) / 24
+        return regions
+    }
+
+    private static func probeClips(_ regions: [Turn]) -> [Turn] {
+        var slices: [Turn] = []
+        for region in regions where region.end - region.start >= 2 {
+            let clip = min(3.2, region.end - region.start)
+            let start = region.start + max(0, (region.end - region.start - clip) / 2)
+            slices.append(Turn(speaker: "", start: start, end: start + clip))
+        }
+        if slices.count > 32 {
+            let step = Double(slices.count) / 32
             slices = stride(from: 0.0, to: Double(slices.count), by: step).map { slices[min(slices.count - 1, Int($0))] }
         }
         return slices
     }
 
-    private static func cluster(_ items: [(Turn, [Float])]) -> [Turn] {
+    private static func embedClip(_ window: Turn, samples: [Float], diarizer: DiarizerManager) -> [Float]? {
+        let length = window.end - window.start
+        guard length >= 1.2 else { return nil }
+        let clip = min(3.2, length)
+        let begin = window.start + max(0, (length - clip) / 2)
+        let start = Int(begin * 16_000)
+        let end = min(samples.count, Int((begin + clip) * 16_000))
+        guard end - start >= 16_000 else { return nil }
+        let audio = Array(samples[start..<end])
+        guard let embedding = try? diarizer.extractSpeakerEmbedding(from: audio), embedding.count > 8 else { return nil }
+        return normalize(embedding)
+    }
+
+    private static func nearestSpeaker(_ embedding: [Float], centers: [(speaker: String, center: [Float])]) -> String {
+        let match = centers.max { cosine($0.center, embedding) < cosine($1.center, embedding) }
+        return match?.speaker ?? "1"
+    }
+
+    private static func identities(_ items: [(Turn, [Float])]) -> [(speaker: String, center: [Float])] {
         guard !items.isEmpty else { return [] }
         var groups: [[Int]] = items.indices.map { [$0] }
         var centers: [[Float]] = items.map(\.1)
@@ -166,17 +209,7 @@ enum SpeakerSplit {
             groups.remove(at: source)
             centers.remove(at: source)
         }
-        var labeled: [Turn] = []
-        for (offset, group) in groups.enumerated() {
-            for index in group {
-                var turn = items[index].0
-                turn.speaker = "\(offset + 1)"
-                labeled.append(turn)
-            }
-        }
-        return merged(labeled.map {
-            TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
-        })
+        return centers.enumerated().map { (speaker: "\($0.offset + 1)", center: $0.element) }
     }
 
     private static func cosine(_ left: [Float], _ right: [Float]) -> Float {
