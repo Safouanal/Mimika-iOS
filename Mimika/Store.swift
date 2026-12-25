@@ -481,6 +481,67 @@ final class AppModel {
         activeTask = Task { await runJob() }
     }
 
+    func clearCache() {
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory
+        if let items = try? files.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil) {
+            for item in items where item.lastPathComponent.lowercased().contains("mimika") {
+                try? files.removeItem(at: item)
+            }
+        }
+        if let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first,
+           let items = try? files.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) {
+            for item in items { try? files.removeItem(at: item) }
+        }
+        let base = storeURL.deletingLastPathComponent()
+        for name in ["work", "exports"] {
+            try? files.removeItem(at: base.appendingPathComponent(name, isDirectory: true))
+        }
+        videoURL = nil
+        audioURL = nil
+        draft = nil
+        job = nil
+        save()
+        statusLine = "Cache vidé."
+        note("Cache vidé.")
+    }
+
+    func forgetLanguage(_ code: LangCode) {
+        packs.remove(code)
+        readyLanguages.remove(code)
+        save()
+        note("Langue retirée de l’app : \(code.rawValue).")
+    }
+
+    func writeDebugLog() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-debug-log.txt")
+        let installed = readyLanguages.map(\.rawValue).sorted().joined(separator: ", ")
+        let enabled = packs.map(\.rawValue).sorted().joined(separator: ", ")
+        var lines = [
+            "Mimika debug",
+            "Écran : \(screen.rawValue)",
+            "Langue de l’app : \(appLanguage.rawValue)",
+            "Langues activées : \(enabled)",
+            "Modèles Apple vus comme installés : \(installed)",
+            "Statut : \(statusLine)",
+            "",
+            "Journal"
+        ]
+        lines.append(contentsOf: journal)
+        lines.append("")
+        lines.append("Analyse")
+        lines.append(contentsOf: inspectLog)
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    func relaunch() {
+        activeTask?.cancel()
+        inspectTask?.cancel()
+        save()
+        exit(0)
+    }
+
     func deleteProfiles() {
         profiles = []
         save()

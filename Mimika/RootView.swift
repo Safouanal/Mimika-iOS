@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG
+    @State private var showDebug = false
+    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -57,8 +60,19 @@ struct RootView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(model.text("nav.settings")) { model.openSettings() }
                 }
+                #if DEBUG
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Debug") { showDebug = true }
+                        .font(.caption.weight(.bold))
+                }
+                #endif
             }
         }
+        #if DEBUG
+        .sheet(isPresented: $showDebug) {
+            DebugScreen()
+        }
+        #endif
         .tint(Palette.violet)
         .preferredColorScheme(.light)
         .translationTask(model.translationConfig) { session in
@@ -91,6 +105,94 @@ struct RootView: View {
         }
     }
 }
+
+#if DEBUG
+private struct DebugScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmRelaunch = false
+    @State private var logFile: URL?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Debug")
+                        .font(.system(size: 32, weight: .bold))
+                    Text("Visible seulement pendant le développement.")
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                    if confirmRelaunch {
+                        PrimaryButton(title: "Confirmer le redémarrage") { model.relaunch() }
+                    } else {
+                        QuietButton(title: "Relancer l’app") { confirmRelaunch = true }
+                    }
+                    QuietButton(title: "Vider le cache") {
+                        model.clearCache()
+                        logFile = model.writeDebugLog()
+                    }
+                    if let logFile {
+                        ShareLink(item: logFile) {
+                            Text("Exporter les logs")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if !model.statusLine.isEmpty {
+                        NoteCard(text: model.statusLine)
+                    }
+                    Text("Langues")
+                        .font(.title2.weight(.bold))
+                        .padding(.top, 8)
+                    Text("Retirer enlève la langue de Mimika. iOS ne laisse pas l’app effacer le paquet système.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                    ForEach(LangCode.allCases) { code in
+                        languageRow(code)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Palette.paper)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Fermer") { dismiss() }
+                }
+            }
+        }
+        .task {
+            await model.refreshLanguages()
+            logFile = model.writeDebugLog()
+        }
+    }
+
+    private func languageRow(_ code: LangCode) -> some View {
+        let installed = model.readyLanguages.contains(code)
+        let enabled = model.packs.contains(code)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(code.displayName(in: model.appLanguage))
+                .font(.headline)
+            Text(enabled ? "Activée dans l’app" : "Pas activée dans l’app")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            Text(installed ? "Paquet Apple : installé" : "Paquet Apple : pas vu comme installé")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            if enabled || installed {
+                Button("Retirer") { model.forgetLanguage(code) }
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
+    }
+}
+#endif
 
 private struct WelcomeScreen: View {
     @Environment(AppModel.self) private var model
