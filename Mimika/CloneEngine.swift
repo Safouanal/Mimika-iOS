@@ -65,7 +65,7 @@ actor CloneEngine {
             voice = cloned
         }
         let wav = try await manager.synthesize(
-            text: String(spoken.prefix(500)),
+            text: spoken,
             voiceData: voice,
             temperature: 0.35
         )
