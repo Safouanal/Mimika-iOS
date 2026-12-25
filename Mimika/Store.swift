@@ -316,17 +316,6 @@ final class AppModel {
                     end: owned.map(\.end).max() ?? sample.end
                 ))
             }
-                    id: UUID(),
-                    language: language,
-                    share: share,
-                    forceSource: false,
-                    destination: Self.dubDestination(source: language, previous: cards),
-                    text: String(excerpt.prefix(160)),
-                    speaker: speaker,
-                    start: owned.map(\.start).min() ?? sample.start,
-                    end: owned.map(\.end).max() ?? sample.end
-                ))
-            }
             let shares = PlanLogic.rescale(cards.map(\.share))
             for index in cards.indices { cards[index].share = shares.indices.contains(index) ? shares[index] : 0 }
             guard var draft else { return }
