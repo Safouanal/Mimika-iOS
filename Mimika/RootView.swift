@@ -125,6 +125,15 @@ private struct DebugScreen: View {
                     Text("Visible seulement pendant le développement.")
                         .font(.body)
                         .foregroundStyle(Palette.muted)
+                    Text("Essai des voix")
+                        .font(.title2.weight(.bold))
+                        .padding(.top, 8)
+                    Text("Un seul moteur à la fois. Les autres attendent ton retour.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                    ForEach(VoiceTrial.list) { engine in
+                        trialRow(engine)
+                    }
                     Text("Versions")
                         .font(.title2.weight(.bold))
                         .padding(.top, 8)
@@ -179,6 +188,45 @@ private struct DebugScreen: View {
             await model.refreshLanguages()
             logFile = model.writeDebugLog()
         }
+    }
+
+    private func trialRow(_ engine: VoiceTrial.Engine) -> some View {
+        let tint: Color
+        let label: String
+        switch engine.state {
+        case .testing:
+            tint = Palette.violet
+            label = "en essai"
+        case .waiting:
+            tint = Palette.muted
+            label = "en attente"
+        case .out:
+            tint = Palette.coral
+            label = "écarté"
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(engine.name)
+                    .font(.headline)
+                Spacer(minLength: 8)
+                Text(engine.weight)
+                    .font(.subheadline.weight(.semibold))
+            }
+            Text(label)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(engine.state == .out ? Palette.ink : Palette.ink)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(engine.state == .testing ? Palette.mint : Palette.paper, in: Capsule())
+            Text(engine.note)
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(tint, lineWidth: engine.state == .testing ? 1.5 : 1))
     }
 
     private func versionCard(_ note: AppChangelog.Note) -> some View {

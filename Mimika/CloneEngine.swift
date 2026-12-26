@@ -1,15 +1,16 @@
 import AVFoundation
-import FluidAudio
 import Foundation
 
 enum CloneEngineError: LocalizedError {
     case empty
     case noSpeech
+    case failed(String)
 
     var errorDescription: String? {
         switch self {
         case .empty: L10n.t("clone.empty")
         case .noSpeech: L10n.t("clone.noSpeech")
+        case .failed(let message): message
         }
     }
 }
@@ -17,23 +18,10 @@ enum CloneEngineError: LocalizedError {
 actor CloneEngine {
     static let shared = CloneEngine()
 
-    private var managers: [PocketTtsLanguage: PocketTtsManager] = [:]
-    private var voices: [String: PocketTtsVoiceData] = [:]
-
-    static func language(for code: LangCode) -> PocketTtsLanguage {
-        switch code {
-        case .fr: .french24L
-        case .en: .english
-        case .de: .german24L
-        case .es: .spanish24L
-        case .it: .italian24L
-        }
-    }
-
     func referenceClip(from audio: URL) async throws -> URL {
         let asset = AVURLAsset(url: audio)
         let duration = try await asset.load(.duration)
-        // mimi_encoderv2 accepts exactly 10 seconds. Longer audio is cut.
+        // Qwen prend au plus 10 secondes de la voix.
         let seconds = min(10, max(1, CMTimeGetSeconds(duration)))
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-ref-\(UUID().uuidString).m4a")
         if FileManager.default.fileExists(atPath: output.path) {
@@ -47,52 +35,26 @@ actor CloneEngine {
         return output
     }
 
-    func prepare(language: LangCode) async throws {
-        _ = try await manager(for: Self.language(for: language))
+    func prepare(language: LangCode, note: @escaping @Sendable (String) -> Void = { _ in }) async throws {
+        _ = language
+        try await QwenVoice.shared.prepare(note: note)
     }
 
     func speak(text: String, reference: URL, language: LangCode) async throws -> URL {
+        _ = language
         let spoken = Self.clean(text)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
-        let pack = Self.language(for: language)
-        let manager = try await manager(for: pack)
         let source = await Self.audibleReference(reference)
-        // The Mimi embedding is not tied to a language. One clone serves every pack.
-        let key = source.path
-        let voice: PocketTtsVoiceData
-        if let cached = voices[key] {
-            voice = cached
-        } else {
-            let cloned = try await manager.cloneVoice(from: source)
-            voices[key] = cloned
-            voice = cloned
-        }
-        // Capped so the sampler stays on this voice instead of drifting
-        // toward the pack's average speaker. English is already tuned to 0.3.
-        let temperature = min(0.4, pack.defaultTemperature)
-        var wav = try await manager.synthesize(
-            text: spoken,
-            voiceData: voice,
-            temperature: temperature
-        )
-        guard !wav.isEmpty else { throw CloneEngineError.empty }
-        var output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
-        try wav.write(to: output, options: .atomic)
-        if let gap = MediaService.centsOff(output, from: source), abs(gap) > 180 {
-            print(String(format: "[Mimika] same voice drifted %+.0f cents, speaking it again", gap))
-            let retry = try await manager.synthesize(text: spoken, voiceData: voice, temperature: min(0.2, temperature))
-            if !retry.isEmpty {
-                let other = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
-                try retry.write(to: other, options: .atomic)
-                let again = abs(MediaService.centsOff(other, from: source) ?? gap)
-                if again < abs(gap) {
-                    wav = retry
-                    output = other
-                }
+        let output = try await QwenVoice.shared.speak(text: spoken, reference: source)
+        // Le décalage de hauteur n’est corrigé que s’il est net.
+        // Un petit décalage passé dans le vocodeur rendait Pocket métallique.
+        if let gap = MediaService.centsOff(output, from: source) {
+            print(String(format: "[Mimika] Qwen pitch gap %+.0f cents", gap))
+            if abs(gap) >= 100, abs(gap) <= 350 {
+                return MediaService.matchPitch(of: output, to: source)
             }
         }
-        let pitched = MediaService.matchPitch(of: output, to: source)
-        return MediaService.colorVoice(of: pitched, like: source)
+        return output
     }
 
     /// Studio dialogue is already clean. Denoising pulls an old voice and a
@@ -132,29 +94,5 @@ actor CloneEngine {
             spoken += "."
         }
         return spoken
-    }
-
-    private func manager(for language: PocketTtsLanguage) async throws -> PocketTtsManager {
-        if let existing = managers[language] { return existing }
-        let attempts: [PocketTtsComputeUnits] = [
-            .avoidNeuralEngine
-        ]
-        var lastError: Error?
-        for units in attempts {
-            let created = PocketTtsManager(
-                language: language,
-                precision: .fp16,
-                placement: .gpu,
-                computeUnits: units
-            )
-            do {
-                try await created.initialize()
-                managers[language] = created
-                return created
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError ?? CloneEngineError.empty
     }
 }

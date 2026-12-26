@@ -13,6 +13,15 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.0",
+            date: "26 déc. 2026",
+            changes: [
+                "Premier essai de voix : Qwen3-TTS 0.6B remplace PocketTTS.",
+                "Le filtre qui recolore le spectre est coupé, pour entendre le modèle tel quel.",
+                "La liste des moteurs à éliminer est dans le menu Debug."
+            ]
+        ),
+        Note(
             version: "0.9.0",
             date: "26 déc. 2026",
             changes: [

@@ -798,6 +798,7 @@ final class AppModel {
         var lines = [
             "Mimika debug",
             "Version : \(AppChangelog.current.version)",
+            "Voix en essai : \(VoiceTrial.current)",
             "Écran : \(screen.rawValue)",
             "Langue de l’app : \(appLanguage.rawValue)",
             "Langues activées : \(enabled)",
@@ -1118,28 +1119,17 @@ final class AppModel {
                         note(text("job.speakSource", reason))
                     }
                     detail(&job, "clone", text("job.voiceLoad"))
-                    let pulse = Task { @MainActor in
-                        var ticks = 0
-                        while !Task.isCancelled {
-                            try? await Task.sleep(nanoseconds: 8_000_000_000)
-                            if Task.isCancelled { return }
-                            ticks += 1
-                            guard var current = self.job,
-                                  let index = current.steps.firstIndex(where: { $0.id == "clone" && $0.state == "active" }) else { return }
-                            current.steps[index].detail = self.text("job.voiceLoadN", ticks)
-                            self.job = current
-                            self.note(current.steps[index].detail)
+                    for language in Set(lines.map(\.language)) {
+                        try await CloneEngine.shared.prepare(language: language) { message in
+                            Task { @MainActor in
+                                self.note(message)
+                                guard var current = self.job,
+                                      let index = current.steps.firstIndex(where: { $0.id == "clone" }) else { return }
+                                current.steps[index].detail = message
+                                self.job = current
+                            }
                         }
                     }
-                    do {
-                        for language in Set(lines.map(\.language)) {
-                            try await CloneEngine.shared.prepare(language: language)
-                        }
-                    } catch {
-                        pulse.cancel()
-                        throw error
-                    }
-                    pulse.cancel()
                     var references: [String: URL] = [:]
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     print("[Mimika] dubbing \(speakers.count) voice(s): \(speakers.joined(separator: ", "))")
