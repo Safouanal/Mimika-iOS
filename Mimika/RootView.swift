@@ -432,11 +432,13 @@ private struct InspectStatus: View {
 
 private struct LanguagesScreen: View {
     @Environment(AppModel.self) private var model
+    @State private var peopleChoice = 1
 
     var body: some View {
         @Bindable var model = model
         let people = Set((model.draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
         let peopleLine = people > 1 ? model.text("inspect.found", people) : model.text("inspect.one")
+        let ceiling = max(people, SpeakerSplit.speakerLimit())
         let failed = model.text("inspect.fail")
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("lang.title"))
@@ -454,6 +456,33 @@ private struct LanguagesScreen: View {
                     Text(peopleLine)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.muted)
+                    if ceiling > 1 {
+                        Stepper(value: $peopleChoice, in: 1...min(8, ceiling)) {
+                            Text(model.text("lang.count"))
+                                .font(.body.weight(.semibold))
+                        }
+                        .disabled(model.recounting)
+                        .onChange(of: peopleChoice) { _, count in
+                            guard count != people, !model.recounting else { return }
+                            Task {
+                                await model.setSpeakerCount(count)
+                                let actual = Set((model.draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
+                                if actual > 0, peopleChoice != actual, !model.recounting {
+                                    peopleChoice = actual
+                                }
+                            }
+                        }
+                        Text(model.text("lang.countHint"))
+                            .font(.caption)
+                            .foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if model.recounting {
+                        ProgressView().tint(Palette.violet)
+                        Text(model.text("lang.recount"))
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.muted)
+                    }
                     Text(model.text("lang.help"))
                         .font(.body)
                         .foregroundStyle(Palette.muted)
@@ -478,6 +507,12 @@ private struct LanguagesScreen: View {
             }
         }
         .task { await model.refreshLanguages() }
+        .onAppear { peopleChoice = max(1, people) }
+        .onChange(of: model.recounting) { _, busy in
+            guard !busy else { return }
+            let count = Set((model.draft?.segments ?? []).map(\.speaker).filter { !$0.isEmpty }).count
+            if count > 0 { peopleChoice = count }
+        }
     }
 
     private func personCard(_ segment: Segment) -> some View {

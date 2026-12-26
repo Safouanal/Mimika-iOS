@@ -100,6 +100,8 @@ final class AppModel {
     var downloadableLanguages: Set<LangCode> = []
     var languagesKnown = false
     var analyzing = false
+    var recounting = false
+    private var recountToken = 0
     var inspectPaused = false
     var inspectElapsed = 0
     var inspectLog: [String] = []
@@ -210,6 +212,57 @@ final class AppModel {
             analyzing = false
             statusLine = error.localizedDescription
         }
+    }
+
+    func setSpeakerCount(_ count: Int) async {
+        guard !analyzing, let audioURL, var draft else { return }
+        guard let found = SpeakerSplit.relabel(count: count), !found.isEmpty else { return }
+        recountToken += 1
+        let token = recountToken
+        recounting = true
+        statusLine = text("lang.recount")
+        defer { if recountToken == token { recounting = false } }
+        let previous = draft.segments
+        let people = Array(Set(found.map(\.speaker))).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+        var cards: [Segment] = []
+        for speaker in people {
+            if recountToken != token { return }
+            let owned = found.filter { $0.speaker == speaker }.sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+            guard let sample = owned.first else { continue }
+            let inherited = previous.max { overlap($0, sample) < overlap($1, sample) }
+            let clipEnd = min(sample.end, sample.start + 7)
+            var excerpt = ""
+            if let slice = try? await MediaService.slice(audio: audioURL, start: sample.start, end: clipEnd) {
+                excerpt = ((try? await SpeechEngine.transcribeSlice(audioURL: slice)) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let language = LanguageSplit.code(of: excerpt) ?? inherited?.language ?? .fr
+            let destination = inherited?.destination ?? Self.dubDestination(source: language, previous: cards)
+            let share = max(1, Int(owned.reduce(0) { $0 + ($1.end - $1.start) } * 100))
+            cards.append(Segment(
+                id: UUID(),
+                language: language,
+                share: share,
+                forceSource: inherited?.forceSource ?? false,
+                destination: destination,
+                text: String((excerpt.isEmpty ? inherited?.text ?? "" : excerpt).prefix(160)),
+                speaker: speaker,
+                start: owned.map(\.start).min() ?? sample.start,
+                end: owned.map(\.end).max() ?? sample.end
+            ))
+        }
+        guard recountToken == token, !cards.isEmpty else { return }
+        let shares = PlanLogic.rescale(cards.map(\.share))
+        for index in cards.indices { cards[index].share = shares.indices.contains(index) ? shares[index] : 0 }
+        draft.turns = found.map { SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+        draft.segments = cards
+        self.draft = draft
+        statusLine = text("inspect.found", cards.count)
+        save()
+    }
+
+    private func overlap(_ segment: Segment, _ turn: SpeakerSplit.Turn) -> Double {
+        max(0, min(segment.end, turn.end) - max(segment.start, turn.start))
     }
 
     func retryInspect() {

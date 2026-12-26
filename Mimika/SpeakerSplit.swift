@@ -51,7 +51,9 @@ enum SpeakerSplit {
             try await feed?.checkpoint()
             feed?.set(L10n.t("inspect.cluster"))
             var centers = identities(embedded)
+            var heard: [HeardClip] = []
             if centers.isEmpty {
+                publishHeard(embedded.map { HeardClip(start: $0.0.start, end: $0.0.end, embedding: $0.1) })
                 return (try? await offline(url: url, threshold: 0.55)) ?? []
             }
             var labeled: [Turn] = []
@@ -60,8 +62,10 @@ enum SpeakerSplit {
                 if index % 2 == 0 {
                     feed?.set(String(format: L10n.t("inspect.assign"), index + 1, regions.count))
                 }
+                let embedding = embedClip(region, samples: samples, diarizer: diarizer)
+                heard.append(HeardClip(start: region.start, end: region.end, embedding: embedding))
                 let speaker: String
-                if let embedding = embedClip(region, samples: samples, diarizer: diarizer) {
+                if let embedding {
                     let match = bestMatch(embedding, centers: centers)
                     if match.score < 0.64, region.end - region.start >= 1.2, centers.count < 8 {
                         let created = "\(centers.count + 1)"
@@ -80,6 +84,7 @@ enum SpeakerSplit {
                 }
                 labeled.append(Turn(speaker: speaker, start: region.start, end: region.end))
             }
+            publishHeard(heard)
             publishPairs(centers)
             let isolated = merged(labeled.map {
                 TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
@@ -91,6 +96,89 @@ enum SpeakerSplit {
 
     static func turns(from url: URL) async throws -> [Turn] {
         try await separate(url: url)
+    }
+
+    /// How many people the last analysis can split into. 0 before a video is analysed.
+    static func speakerLimit() -> Int {
+        clipLock.lock()
+        defer { clipLock.unlock() }
+        let usable = clipSnapshot.filter { $0.embedding != nil }.count
+        return min(8, usable)
+    }
+
+    /// Rebuilds the turns for an exact person count, from the voices already heard.
+    static func relabel(count: Int) -> [Turn]? {
+        clipLock.lock()
+        let stored = clipSnapshot
+        clipLock.unlock()
+        let voiced = stored.compactMap { clip -> (Turn, [Float])? in
+            guard let embedding = clip.embedding else { return nil }
+            return (Turn(speaker: "", start: clip.start, end: clip.end), embedding)
+        }
+        guard !voiced.isEmpty else { return nil }
+        let target = max(1, min(count, voiced.count, 8))
+        let groups = grouped(voiced, count: target)
+        var labeled: [Turn] = []
+        var centers: [(speaker: String, center: [Float])] = []
+        for (ordinal, group) in groups.enumerated() {
+            let name = "\(ordinal + 1)"
+            centers.append((speaker: name, center: mean(group.map { voiced[$0].1 })))
+            for index in group {
+                let turn = voiced[index].0
+                labeled.append(Turn(speaker: name, start: turn.start, end: turn.end))
+            }
+        }
+        for clip in stored where clip.embedding == nil {
+            let middle = (clip.start + clip.end) / 2
+            let speaker = labeled.min(by: {
+                abs((($0.start + $0.end) / 2) - middle) < abs((($1.start + $1.end) / 2) - middle)
+            })?.speaker ?? "1"
+            labeled.append(Turn(speaker: speaker, start: clip.start, end: clip.end))
+        }
+        publishPairs(centers)
+        let isolated = merged(labeled.map {
+            TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
+        })
+        return isolated.isEmpty ? nil : isolated
+    }
+
+    private struct HeardClip {
+        var start: Double
+        var end: Double
+        var embedding: [Float]?
+    }
+
+    private static let clipLock = NSLock()
+    private static var clipSnapshot: [HeardClip] = []
+
+    private static func publishHeard(_ clips: [HeardClip]) {
+        clipLock.lock()
+        clipSnapshot = clips
+        clipLock.unlock()
+    }
+
+    /// Keeps merging the closest voices until exactly `count` people remain.
+    private static func grouped(_ items: [(Turn, [Float])], count: Int) -> [[Int]] {
+        var groups: [[Int]] = items.indices.map { [$0] }
+        let target = max(1, min(count, items.count))
+        while groups.count > target {
+            var bestI = 0
+            var bestJ = 1
+            var bestScore: Float = -2
+            for left in groups.indices {
+                for right in (left + 1)..<groups.count {
+                    let score = weakestLink(groups[left], groups[right], items)
+                    if score > bestScore {
+                        bestScore = score
+                        bestI = left
+                        bestJ = right
+                    }
+                }
+            }
+            groups[bestI].append(contentsOf: groups[bestJ])
+            groups.remove(at: bestJ)
+        }
+        return groups
     }
 
     private static func speechRegions(_ samples: [Float]) -> [Turn] {
