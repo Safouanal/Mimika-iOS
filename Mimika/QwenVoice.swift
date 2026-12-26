@@ -30,6 +30,10 @@ actor QwenVoice {
     func prepare(note: @escaping @Sendable (String) -> Void) async throws {
         if pipeline != nil { return }
         let folder = try await download(note: note)
+        note("Préparation de l’encodeur de voix…")
+        try await Task.detached(priority: .userInitiated) {
+            try Self.alignSpeakerWeights(in: folder)
+        }.value
         note("Chargement de Qwen3-TTS…")
         print("[Mimika] voice engine Qwen3-TTS 0.6B, loading")
         let loaded = try await Task.detached(priority: .userInitiated) {
@@ -177,6 +181,174 @@ actor QwenVoice {
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
         return url
+    }
+
+    /// Les poids MLX sont déjà (sortie, noyau, entrée). Le paquet les tourne
+    /// encore une fois et le premier conv plante. On les remet dans l’autre sens,
+    /// une seule fois, sans retélécharger. L’original n’est remplacé qu’à la fin.
+    private static func alignSpeakerWeights(in folder: URL) throws {
+        let model = folder.appendingPathComponent("model.safetensors")
+        let marker = folder.appendingPathComponent("speaker-encoder-ready")
+        if FileManager.default.fileExists(atPath: marker.path) { return }
+
+        let plan = try speakerPlan(model)
+        guard !plan.turns.isEmpty else {
+            try Data("ready\n".utf8).write(to: marker)
+            return
+        }
+        let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        if let free = values.volumeAvailableCapacityForImportantUsage, free < plan.fileSize + 200_000_000 {
+            throw CloneEngineError.failed("Pas assez de place pour préparer Qwen. Libère environ 1,3 Go et relance.")
+        }
+
+        let temp = folder.appendingPathComponent("model.safetensors.turning")
+        if FileManager.default.fileExists(atPath: temp.path) {
+            try FileManager.default.removeItem(at: temp)
+        }
+        try writeTurnedCopy(
+            from: model,
+            to: temp,
+            header: plan.header,
+            headerCount: plan.headerCount,
+            turns: plan.turns,
+            fileSize: plan.fileSize
+        )
+        _ = try FileManager.default.replaceItemAt(model, withItemAt: temp)
+        try Data("ready\n".utf8).write(to: marker)
+        print("[Mimika] speaker weights turned once, \(plan.turns.count) tensors")
+    }
+
+    private static func speakerPlan(_ model: URL) throws -> (header: Data, headerCount: UInt64, turns: [(offset: Int64, a: Int, b: Int, c: Int)], fileSize: Int64) {
+        let input = try FileHandle(forReadingFrom: model)
+        defer { try? input.close() }
+        guard let countData = try input.read(upToCount: 8), countData.count == 8 else {
+            throw CloneEngineError.failed("Le modèle Qwen est illisible.")
+        }
+        let headerCount = countData.withUnsafeBytes { $0.load(as: UInt64.self) }
+        guard let headerData = try input.read(upToCount: Int(headerCount)),
+              headerData.count == Int(headerCount),
+              var header = String(data: headerData, encoding: .utf8),
+              let json = try JSONSerialization.jsonObject(with: headerData) as? [String: Any] else {
+            throw CloneEngineError.failed("Le modèle Qwen est illisible.")
+        }
+        var turns: [(offset: Int64, a: Int, b: Int, c: Int)] = []
+        let keys = json.keys.filter { $0.hasPrefix("speaker_encoder.") && $0.hasSuffix(".weight") }.sorted()
+        for key in keys {
+            guard let info = json[key] as? [String: Any],
+                  (info["dtype"] as? String) == "BF16",
+                  let shape = (info["shape"] as? [NSNumber])?.map(\.intValue), shape.count == 3,
+                  let offsets = (info["data_offsets"] as? [NSNumber])?.map(\.int64Value), offsets.count == 2 else { continue }
+            let a = shape[0], b = shape[1], c = shape[2]
+            let bytes = offsets[1] - offsets[0]
+            guard b > 0, c > 0, bytes == Int64(a * b * c * 2) else {
+                throw CloneEngineError.failed("Poids de voix inattendu : \(key).")
+            }
+            // Le noyau est au milieu. S’il est déjà à la fin, le fichier est prêt.
+            guard b < c else { continue }
+            header = try swapShape(header, key: key, from: (a, b, c), to: (a, c, b))
+            turns.append((offset: offsets[0], a: a, b: b, c: c))
+        }
+        let rewritten = Data(header.utf8)
+        guard rewritten.count == Int(headerCount) else {
+            throw CloneEngineError.failed("Le format du modèle ne peut pas être corrigé.")
+        }
+        let fileSize = (try model.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        guard fileSize > Int64(headerCount) + 8 else {
+            throw CloneEngineError.failed("Le modèle Qwen est illisible.")
+        }
+        return (rewritten, headerCount, turns, fileSize)
+    }
+
+    private static func writeTurnedCopy(
+        from model: URL,
+        to temp: URL,
+        header rewritten: Data,
+        headerCount: UInt64,
+        turns: [(offset: Int64, a: Int, b: Int, c: Int)],
+        fileSize: Int64
+    ) throws {
+        let input = try FileHandle(forReadingFrom: model)
+        defer { try? input.close() }
+        FileManager.default.createFile(atPath: temp.path, contents: nil)
+        let output = try FileHandle(forWritingTo: temp)
+        defer { try? output.close() }
+        let countBytes = withUnsafeBytes(of: headerCount.littleEndian) { Data($0) }
+        try output.write(contentsOf: countBytes)
+        try output.write(contentsOf: rewritten)
+
+        let dataStart = UInt64(8) + headerCount
+        try input.seek(toOffset: dataStart)
+        var cursor: Int64 = 0
+        let dataLength = fileSize - Int64(dataStart)
+        for turn in turns.sorted(by: { $0.offset < $1.offset }) {
+            guard turn.offset >= cursor else {
+                throw CloneEngineError.failed("Poids de voix en désordre.")
+            }
+            if turn.offset > cursor {
+                try copyBytes(from: input, to: output, count: Int(turn.offset - cursor))
+            }
+            let nbytes = turn.a * turn.b * turn.c * 2
+            guard let raw = try input.read(upToCount: nbytes), raw.count == nbytes else {
+                throw CloneEngineError.failed("Lecture des poids de voix impossible.")
+            }
+            try output.write(contentsOf: transposeBF16(raw, a: turn.a, b: turn.b, c: turn.c))
+            cursor = turn.offset + Int64(nbytes)
+        }
+        if cursor < dataLength {
+            try copyBytes(from: input, to: output, count: Int(dataLength - cursor))
+        }
+        try output.synchronize()
+    }
+
+    private static func copyBytes(from input: FileHandle, to output: FileHandle, count: Int) throws {
+        var left = count
+        while left > 0 {
+            let chunk = min(left, 8_000_000)
+            guard let data = try input.read(upToCount: chunk), data.count == chunk else {
+                throw CloneEngineError.failed("Copie du modèle interrompue.")
+            }
+            try output.write(contentsOf: data)
+            left -= chunk
+        }
+    }
+
+    private static func swapShape(_ header: String, key: String, from: (Int, Int, Int), to: (Int, Int, Int)) throws -> String {
+        guard let keyRange = header.range(of: "\"\(key)\"") else {
+            throw CloneEngineError.failed("Poids introuvable : \(key).")
+        }
+        let oldShape = "\"shape\":[\(from.0),\(from.1),\(from.2)]"
+        let newShape = "\"shape\":[\(to.0),\(to.1),\(to.2)]"
+        guard oldShape.utf8.count == newShape.utf8.count else {
+            throw CloneEngineError.failed("Le format du modèle ne peut pas être corrigé.")
+        }
+        let rest = header[keyRange.upperBound...]
+        let windowEnd = rest.range(of: "},\"")?.lowerBound ?? rest.endIndex
+        let window = rest[..<windowEnd]
+        if window.range(of: newShape) != nil { return header }
+        guard let shapeRange = window.range(of: oldShape) else {
+            throw CloneEngineError.failed("Forme inattendue pour \(key).")
+        }
+        var copy = header
+        copy.replaceSubrange(shapeRange, with: newShape)
+        return copy
+    }
+
+    private static func transposeBF16(_ data: Data, a: Int, b: Int, c: Int) -> Data {
+        var output = Data(count: data.count)
+        data.withUnsafeBytes { source in
+            output.withUnsafeMutableBytes { destination in
+                let input = source.bindMemory(to: UInt16.self)
+                let turned = destination.bindMemory(to: UInt16.self)
+                for ia in 0..<a {
+                    for ib in 0..<b {
+                        for ic in 0..<c {
+                            turned[(ia * c + ic) * b + ib] = input[(ia * b + ib) * c + ic]
+                        }
+                    }
+                }
+            }
+        }
+        return output
     }
 }
 

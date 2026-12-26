@@ -13,6 +13,14 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.1",
+            date: "26 déc. 2026",
+            changes: [
+                "Le clonage ne ferme plus l’app : les poids de la voix étaient tournés deux fois.",
+                "Le modèle déjà téléchargé est réutilisé, sans nouveau chargement."
+            ]
+        ),
+        Note(
             version: "0.10.0",
             date: "26 déc. 2026",
             changes: [
