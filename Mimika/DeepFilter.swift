@@ -302,14 +302,37 @@ enum Npz {
             guard data[offset] == 0x50, data[offset + 1] == 0x4b, data[offset + 2] == 0x03, data[offset + 3] == 0x04 else { break }
             let nameLen = Int(uint16(data, offset + 26))
             let extraLen = Int(uint16(data, offset + 28))
-            let compressed = Int(uint32(data, offset + 18))
+            var compressed = Int(uint32(data, offset + 18))
+            var stored = Int(uint32(data, offset + 22))
             let nameStart = offset + 30
-            guard nameStart + nameLen <= data.count else { break }
+            guard nameStart + nameLen + extraLen <= data.count else { break }
+            let extraStart = nameStart + nameLen
+            if compressed == 0xFFFF_FFFF || stored == 0xFFFF_FFFF {
+                var cursor = extraStart
+                let extraEnd = extraStart + extraLen
+                while cursor + 4 <= extraEnd {
+                    let kind = Int(uint16(data, cursor))
+                    let block = Int(uint16(data, cursor + 2))
+                    cursor += 4
+                    guard cursor + block <= extraEnd else { break }
+                    if kind == 1 {
+                        var local = cursor
+                        if stored == 0xFFFF_FFFF, local + 8 <= cursor + block {
+                            stored = Int(uint64(data, local))
+                            local += 8
+                        }
+                        if compressed == 0xFFFF_FFFF, local + 8 <= cursor + block {
+                            compressed = Int(uint64(data, local))
+                        }
+                    }
+                    cursor += block
+                }
+            }
             var name = String(data: data[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
             if name.hasSuffix(".npy") { name.removeLast(4) }
-            let dataStart = nameStart + nameLen + extraLen
-            let size = compressed
-            guard dataStart + size <= data.count else { break }
+            let dataStart = extraStart + extraLen
+            let size = compressed == 0xFFFF_FFFF ? stored : compressed
+            guard size > 0, size < 20_000_000, dataStart + size <= data.count else { break }
             if let values = npy(data, at: dataStart, size: size) { result[name] = values }
             offset = dataStart + size
         }
@@ -362,6 +385,10 @@ enum Npz {
 
     private static func uint16(_ data: Data, _ offset: Int) -> UInt16 {
         data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt16.self) }
+    }
+
+    private static func uint64(_ data: Data, _ offset: Int) -> UInt64 {
+        data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self) }
     }
 
     private static func uint32(_ data: Data, _ offset: Int) -> UInt32 {

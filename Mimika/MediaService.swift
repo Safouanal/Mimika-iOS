@@ -153,15 +153,22 @@ enum MediaService {
         var cursor = CMTime.zero
         for clip in clips.sorted(by: { $0.start < $1.start }) {
             let speech = AVURLAsset(url: clip.audio)
-            guard let speechTrack = try await speech.loadTracks(withMediaType: .audio).first else { continue }
-            let speechDuration = try await speech.load(.duration)
+            var speechDuration = try await speech.load(.duration)
+            var speechURL = clip.audio
             var at = CMTime(seconds: max(0, clip.start), preferredTimescale: 600)
             if CMTimeCompare(at, cursor) < 0 { at = cursor }
             let room = CMTimeSubtract(duration, at)
             guard CMTimeCompare(room, CMTime(seconds: 0.05, preferredTimescale: 600)) > 0,
                   CMTimeCompare(speechDuration, .zero) > 0 else { continue }
+            if speechDuration.seconds > room.seconds + 0.05 {
+                let fitted = try await fit(audio: speechURL, duration: room.seconds)
+                speechURL = fitted
+                speechDuration = try await AVURLAsset(url: fitted).load(.duration)
+            }
+            let played = AVURLAsset(url: speechURL)
+            guard let playedTrack = try await played.loadTracks(withMediaType: .audio).first else { continue }
             let inserted = CMTimeMinimum(speechDuration, room)
-            try voice.insertTimeRange(CMTimeRange(start: .zero, duration: inserted), of: speechTrack, at: at)
+            try voice.insertTimeRange(CMTimeRange(start: .zero, duration: inserted), of: playedTrack, at: at)
             cursor = CMTimeAdd(at, inserted)
         }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-dub-\(UUID().uuidString).mp4")
@@ -190,7 +197,7 @@ enum MediaService {
         let source = Double(input.length) / format.sampleRate
         guard source > 0.05, duration > 0.05, input.length > 0 else { return audio }
         var rate = Float(source / duration)
-        rate = min(1.10, max(0.93, rate))
+        rate = min(1.15, max(0.90, rate))
         if abs(rate - 1) < 0.05 { return audio }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()

@@ -1249,7 +1249,8 @@ final class AppModel {
                     others.append(google)
                 }
                 let pick = await AppleReview.prefer(source: sourceText, apple: appleText, others: others, seconds: spokenSeconds)
-                let chosen = pick.text
+                let chosen = await AppleReview.naturalize(source: sourceText, line: pick.text, to: targetName)
+                print("[Mimika] translation [\(appleText)] others=\(others) -> \(chosen)")
                 if !others.isEmpty {
                     paired += 1
                     if !pick.keptApple { pickedOther += 1 }

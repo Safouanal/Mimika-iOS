@@ -117,7 +117,8 @@ enum AppleReview {
         guard lines.count > 1 else { return (apple, true) }
         let letters = ["A", "B", "C", "D"]
         var prompt = """
-        Choose the translation that is more faithful to the source and more natural to say aloud.
+        Choose the line a person would actually say.
+        Reject a word-for-word calque when another line keeps the same facts and is grammatical.
         Reply with only one letter.
         Source: \(source)
         """
@@ -147,6 +148,25 @@ enum AppleReview {
             }
         }
         return (best, best == lines[0])
+    }
+
+    /// Fixes a clumsy translation without dropping what was said.
+    /// The original line is kept if the model is off or the rewrite is shorter.
+    static func naturalize(source: String, line: String, to: String) async -> String {
+        let spoken = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard spoken.count >= 8 else { return line }
+        let prompt = """
+        Rewrite this \(to) dubbing line so it sounds spoken, not translated word for word.
+        Keep every fact. Do not add facts. Do not make it shorter. Do not explain.
+        Reply with only the spoken line.
+        Meaning: \(source)
+        Line: \(spoken)
+        """
+        guard let answer = await ask(prompt) else { return line }
+        let clean = spokenOnly(answer)
+        guard words(clean) >= max(2, Int(Double(words(spoken)) * 0.85)) else { return line }
+        guard fits(clean, near: spoken) else { return line }
+        return clean
     }
 
     private static func spokenOnly(_ answer: String) -> String {
