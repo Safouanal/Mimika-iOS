@@ -1133,7 +1133,7 @@ final class AppModel {
         translationError = nil
         var translated = 0
         var paired = 0
-        var mixes = 0
+        var pickedOther = 0
         for (_, indexes) in groups {
             let source = draft.segments[indexes[0]].language
             guard case .language(let target) = draft.segments[indexes[0]].effectiveDestination(), target != source else { continue }
@@ -1179,13 +1179,10 @@ final class AppModel {
                     ? draft.segments[index].end - draft.segments[index].start
                     : Double(max(4, appleText.split(whereSeparator: \.isWhitespace).count)) / 2.4
                 var chosen = appleText
-                var mixed = false
                 if let other = await AppleReview.secondTranslation(source: sourceText, from: sourceName, to: targetName) {
-                    let pick = await AppleReview.prefer(source: sourceText, apple: appleText, other: other, seconds: spokenSeconds)
-                    chosen = pick.text
-                    mixed = pick.mixed
+                    chosen = await AppleReview.prefer(source: sourceText, apple: appleText, other: other, seconds: spokenSeconds)
                     paired += 1
-                    if mixed { mixes += 1 }
+                    if chosen == other { pickedOther += 1 }
                 }
                 draft.segments[index].text = chosen
                 translated += 1
@@ -1196,10 +1193,8 @@ final class AppModel {
             try set(&job, "translate", "skipped")
             return false
         }
-        if mixes > 0 {
-            detail(&job, "translate", text("job.mix", mixes))
-        } else if paired > 0 {
-            detail(&job, "translate", text("job.compared", paired))
+        if paired > 0 {
+            detail(&job, "translate", text("job.compared", paired, pickedOther))
         } else if AppleReview.isReady {
             detail(&job, "translate", text("job.translated"))
         } else {

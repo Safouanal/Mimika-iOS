@@ -108,27 +108,24 @@ enum AppleReview {
         return clean
     }
 
-    /// Keeps the better of the two lines, or a blend when each one has something the other missed.
-    static func prefer(source: String, apple: String, other: String, seconds: Double) async -> (text: String, mixed: Bool) {
-        if alike(apple, other) { return (apple, false) }
+    /// Keeps one of the two lines. Never writes a third sentence.
+    static func prefer(source: String, apple: String, other: String, seconds: Double) async -> String {
+        if alike(apple, other) { return apple }
         let prompt = """
-        Two translations of one spoken line. Keep every fact. Do not add a fact. Do not drop a clause.
-        If one is clearly better to say aloud, reply with that one. If each missed something, blend them into one line.
-        Reply with only the line to speak.
+        Two translations of one spoken line. Choose the one that is more faithful to the source and more natural to say aloud.
+        Reply with only A or only B.
         Source: \(source)
         A: \(apple)
         B: \(other)
         """
         if let answer = await ask(prompt) {
-            let clean = spokenOnly(answer)
-            let longest = max(words(apple), words(other))
-            let count = words(clean)
-            if count >= max(2, Int(Double(longest) * 0.6)), count <= Int(Double(longest) * 1.45) + 2, sharesWords(clean, apple) || sharesWords(clean, other) {
-                let mixed = !alike(clean, apple) && !alike(clean, other)
-                return (clean, mixed)
-            }
+            let clean = spokenOnly(answer).uppercased()
+            if clean == "B" || clean.hasPrefix("B ") || clean.hasPrefix("B.") { return other }
+            if clean == "A" || clean.hasPrefix("A ") || clean.hasPrefix("A.") { return apple }
+            if alike(spokenOnly(answer), other) { return other }
+            if alike(spokenOnly(answer), apple) { return apple }
         }
-        return (closer(apple, other, seconds: seconds), false)
+        return closer(apple, other, seconds: seconds)
     }
 
     private static func spokenOnly(_ answer: String) -> String {
@@ -168,13 +165,6 @@ enum AppleReview {
         guard !a.isEmpty, !b.isEmpty else { return false }
         let shared = a.intersection(b).count
         return Double(shared) / Double(max(a.count, b.count)) > 0.82
-    }
-
-    private static func sharesWords(_ line: String, _ other: String) -> Bool {
-        let a = tokens(line)
-        let b = tokens(other)
-        guard !a.isEmpty, !b.isEmpty else { return false }
-        return Double(a.intersection(b).count) / Double(b.count) >= 0.34
     }
 
     private static func closer(_ apple: String, _ other: String, seconds: Double) -> String {
