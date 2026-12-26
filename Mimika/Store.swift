@@ -1169,20 +1169,31 @@ final class AppModel {
                 let appleText = parts.joined(separator: " ")
                 let sourceText = draft.segments[index].text
                 let sourceName = draft.segments[index].language.displayName(in: .en)
+                let sourceCode = draft.segments[index].language.rawValue
                 let targetName: String
+                let targetCode: String
                 if case .language(let code) = draft.segments[index].effectiveDestination() {
                     targetName = code.displayName(in: .en)
+                    targetCode = code.rawValue
                 } else {
                     targetName = sourceName
+                    targetCode = sourceCode
                 }
                 let spokenSeconds = draft.segments[index].end > draft.segments[index].start
                     ? draft.segments[index].end - draft.segments[index].start
                     : Double(max(4, appleText.split(whereSeparator: \.isWhitespace).count)) / 2.4
-                var chosen = appleText
-                if let other = await AppleReview.secondTranslation(source: sourceText, from: sourceName, to: targetName) {
-                    chosen = await AppleReview.prefer(source: sourceText, apple: appleText, other: other, seconds: spokenSeconds)
+                var others: [String] = []
+                if let intelligence = await AppleReview.secondTranslation(source: sourceText, from: sourceName, to: targetName) {
+                    others.append(intelligence)
+                }
+                if let google = await GoogleTranslate.line(sourceText, from: sourceCode, to: targetCode) {
+                    others.append(google)
+                }
+                let pick = await AppleReview.prefer(source: sourceText, apple: appleText, others: others, seconds: spokenSeconds)
+                let chosen = pick.text
+                if !others.isEmpty {
                     paired += 1
-                    if chosen == other { pickedOther += 1 }
+                    if !pick.keptApple { pickedOther += 1 }
                 }
                 draft.segments[index].text = chosen
                 translated += 1

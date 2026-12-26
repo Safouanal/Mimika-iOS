@@ -108,24 +108,45 @@ enum AppleReview {
         return clean
     }
 
-    /// Keeps one of the two lines. Never writes a third sentence.
-    static func prefer(source: String, apple: String, other: String, seconds: Double) async -> String {
-        if alike(apple, other) { return apple }
-        let prompt = """
-        Two translations of one spoken line. Choose the one that is more faithful to the source and more natural to say aloud.
-        Reply with only A or only B.
+    /// Keeps one of the lines. Never writes a new sentence.
+    static func prefer(source: String, apple: String, others: [String], seconds: Double) async -> (text: String, keptApple: Bool) {
+        var lines = [apple]
+        for other in others where !other.isEmpty && !lines.contains(where: { alike($0, other) }) && fits(other, near: source) {
+            lines.append(other)
+        }
+        guard lines.count > 1 else { return (apple, true) }
+        let letters = ["A", "B", "C", "D"]
+        var prompt = """
+        Choose the translation that is more faithful to the source and more natural to say aloud.
+        Reply with only one letter.
         Source: \(source)
-        A: \(apple)
-        B: \(other)
         """
+        for (index, line) in lines.enumerated() where index < letters.count {
+            prompt += "\n\(letters[index]): \(line)"
+        }
         if let answer = await ask(prompt) {
             let clean = spokenOnly(answer).uppercased()
-            if clean == "B" || clean.hasPrefix("B ") || clean.hasPrefix("B.") { return other }
-            if clean == "A" || clean.hasPrefix("A ") || clean.hasPrefix("A.") { return apple }
-            if alike(spokenOnly(answer), other) { return other }
-            if alike(spokenOnly(answer), apple) { return apple }
+            for (index, line) in lines.enumerated() where index < letters.count {
+                let letter = letters[index]
+                if clean == letter || clean.hasPrefix(letter + " ") || clean.hasPrefix(letter + ".") || clean.hasPrefix(letter + ":") {
+                    return (line, index == 0)
+                }
+            }
         }
-        return closer(apple, other, seconds: seconds)
+        let expected = max(3, seconds * 2.3)
+        func distance(_ text: String, appleBias: Bool) -> Double {
+            abs(Double(words(text)) - expected) + (appleBias ? 0 : 0.5)
+        }
+        var best = lines[0]
+        var bestDistance = distance(best, appleBias: true)
+        for line in lines.dropFirst() {
+            let value = distance(line, appleBias: false)
+            if value < bestDistance {
+                best = line
+                bestDistance = value
+            }
+        }
+        return (best, best == lines[0])
     }
 
     private static func spokenOnly(_ answer: String) -> String {
@@ -165,14 +186,6 @@ enum AppleReview {
         guard !a.isEmpty, !b.isEmpty else { return false }
         let shared = a.intersection(b).count
         return Double(shared) / Double(max(a.count, b.count)) > 0.82
-    }
-
-    private static func closer(_ apple: String, _ other: String, seconds: Double) -> String {
-        let expected = max(3, seconds * 2.3)
-        func distance(_ text: String) -> Double {
-            abs(Double(words(text)) - expected)
-        }
-        return distance(other) + 0.5 < distance(apple) ? other : apple
     }
 
     private static func ask(_ prompt: String) async -> String? {
