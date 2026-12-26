@@ -64,35 +64,32 @@ actor QwenVoice {
             }
             embeddings[key] = made
             embedding = made
-            Self.tightenMemory()
         }
         // 0.7 laisse de l’intonation. 0.4, utilisé avec Pocket, aplatissait la voix.
+        let started = Date()
         let samples = await Task.detached(priority: .userInitiated) {
             pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7))
         }.value
-        Self.tightenMemory()
+        let seconds = Double(samples.count) / 24_000
+        print(String(format: "[Mimika] Qwen spoke %.1fs in %.0fs, no spectral paint", seconds, Date().timeIntervalSince(started)))
         guard samples.count > 2_400 else { throw CloneEngineError.empty }
-        let url = try Self.write(samples)
-        print(String(format: "[Mimika] Qwen spoke %.1fs, no spectral paint", Double(samples.count) / 24_000))
-        return url
+        return try Self.write(samples)
     }
 
-    /// MLX garde par défaut tout le cache GPU. Sur iPhone ce cache dépasse
-    /// le palier mémoire dès la première phrase. On le borne une fois, sans
-    /// redescendre ensuite sous le poids déjà chargé, puis on vide le cache.
+    /// Le cache à 48 Mo forçait MLX à réallouer à chaque pas : une phrase de
+    /// 15 s prenait plus d’une minute. 512 Mo tiennent dans la marge libre
+    /// (la dernière mesure était à 1,5 Go). On ne vide plus entre les phrases.
     private static var didCapMemory = false
 
     private static func tightenMemory() {
-        Memory.cacheLimit = 48 * 1024 * 1024
-        if !didCapMemory {
-            let available = Int(os_proc_available_memory())
-            let margin = 1_800_000_000
-            let cap = max(2_400_000_000, available - margin)
-            Memory.memoryLimit = cap
-            didCapMemory = true
-            print(String(format: "[Mimika] Qwen memory cap %.0f Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
-        }
-        Memory.clearCache()
+        Memory.cacheLimit = 512 * 1024 * 1024
+        guard !didCapMemory else { return }
+        let available = Int(os_proc_available_memory())
+        let margin = 1_200_000_000
+        let cap = max(3_200_000_000, available - margin)
+        Memory.memoryLimit = cap
+        didCapMemory = true
+        print(String(format: "[Mimika] Qwen memory cap %.0f Mo, cache 512 Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
     }
 
     private func download(note: @escaping @Sendable (String) -> Void) async throws -> URL {
