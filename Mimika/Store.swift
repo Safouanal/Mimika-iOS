@@ -333,6 +333,104 @@ final class AppModel {
             .map { ($0.start, $0.end) }
     }
 
+    /// Fresh diarization, unless the person already forced a single speaker.
+    /// A saved draft otherwise keeps the old regions, which mixed four people.
+    private func resolvedVoices(audio: URL, draft: inout Draft) async throws -> [SpeakerSplit.Turn] {
+        if peopleGuess == 1, !draft.turns.isEmpty {
+            return draft.turns.map { SpeakerSplit.Turn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+        }
+        let fresh: [SpeakerSplit.Turn]
+        do {
+            var separated = try await SpeakerSplit.separate(url: audio)
+            if let guess = peopleGuess, guess > 0, let adjusted = SpeakerSplit.fit(hint: guess), !adjusted.isEmpty {
+                separated = adjusted
+            }
+            fresh = separated
+        } catch {
+            if draft.turns.isEmpty { throw error }
+            return draft.turns.map { SpeakerSplit.Turn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+        }
+        if fresh.isEmpty {
+            return draft.turns.map { SpeakerSplit.Turn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+        }
+        draft.turns = fresh.map { SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end) }
+        self.draft = draft
+        return fresh
+    }
+
+    private static func heardSummary(_ turns: [SpeakerSplit.Turn]) -> String {
+        let durations = Dictionary(grouping: turns, by: \.speaker).mapValues { group in
+            group.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+        }
+        return durations.keys
+            .sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+            .map { String(format: "%@ %.1fs", $0, durations[$0] ?? 0) }
+            .joined(separator: ", ")
+    }
+
+    /// One clean stretch of this person. Slices an octave away are another voice
+    /// and are left out. The whole mix is used only when every slice fails.
+    private func voiceReference(audio: URL, samples: [(start: Double, end: Double)], speaker: String) async throws -> URL {
+        let ranked = samples
+            .filter { $0.end - $0.start >= 0.4 }
+            .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+        if let longest = ranked.first, longest.end - longest.start >= 4 {
+            let length = min(8, longest.end - longest.start)
+            let begin = longest.start + max(0, (longest.end - longest.start - length) / 2)
+            if let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) {
+                let hz = MediaService.pitchHz(of: slice) ?? 0
+                print(String(format: "[Mimika] voice %@ reference %.1fs at %.0f Hz", speaker, length, hz))
+                return try await CloneEngine.shared.referenceClip(from: slice)
+            }
+        }
+        var clips: [(url: URL, seconds: Double, hz: Double)] = []
+        for sample in ranked.prefix(6) {
+            let full = sample.end - sample.start
+            let length = min(8, full)
+            guard length >= 0.4 else { continue }
+            let begin = sample.start + max(0, (full - length) / 2)
+            guard let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) else { continue }
+            clips.append((slice, length, MediaService.pitchHz(of: slice) ?? 0))
+        }
+        let measured = clips.map(\.hz).filter { $0 > 60 }.sorted()
+        var kept = clips
+        if !measured.isEmpty {
+            let median = measured[measured.count / 2]
+            let close = clips.filter { $0.hz > 60 && MediaService.pitchGap($0.hz, median) <= 180 }
+            if !close.isEmpty { kept = close }
+        }
+        if let solo = kept.max(by: { $0.seconds < $1.seconds }), solo.seconds >= 2.8 {
+            kept = [solo]
+        }
+        var chosen: [(url: URL, seconds: Double, hz: Double)] = []
+        var gathered = 0.0
+        for item in kept.sorted(by: { $0.seconds > $1.seconds }) where gathered < 10 {
+            chosen.append(item)
+            gathered += item.seconds
+        }
+        let source: URL
+        let seconds: Double
+        if chosen.isEmpty {
+            source = audio
+            seconds = 0
+        } else if chosen.count == 1 {
+            source = chosen[0].url
+            seconds = chosen[0].seconds
+        } else if let joined = try? await MediaService.join(urls: chosen.map(\.url)) {
+            source = joined
+            seconds = gathered
+        } else {
+            source = chosen[0].url
+            seconds = chosen[0].seconds
+        }
+        let hz = MediaService.pitchHz(of: source) ?? chosen.first?.hz ?? 0
+        print(String(format: "[Mimika] voice %@ reference %.1fs at %.0f Hz", speaker, seconds, hz))
+        let filled = seconds > 0 && seconds < 2.5
+            ? ((try? await MediaService.repeatUntil(url: source, seconds: 6)) ?? source)
+            : source
+        return try await CloneEngine.shared.referenceClip(from: filled)
+    }
+
     func retryInspect() {
         guard let videoURL else { return }
         analyzing = true
@@ -855,18 +953,17 @@ final class AppModel {
             var timed = false
             do {
                 detail(&job, "voices", text("job.voicesWait"))
-                let found: [SpeakerSplit.Turn]
-                if !draft.turns.isEmpty {
-                    found = draft.turns.map { SpeakerSplit.Turn(speaker: $0.speaker, start: $0.start, end: $0.end) }
-                } else {
-                    found = try await SpeakerSplit.separate(url: audio)
+                let found = try await resolvedVoices(audio: audio, draft: &draft)
+                if !found.isEmpty {
+                    print("[Mimika] heard \(Self.heardSummary(found))")
                 }
                 if found.isEmpty {
                     detail(&job, "voices", text("job.voicesNone"))
                     try set(&job, "voices", "skipped")
                 } else if !transcript.isEmpty {
                     let ordered = found.sorted { $0.start < $1.start }
-                    let parts = SpeakerSplit.apportion(transcript, across: ordered)
+                    let parts = Self.phraseTexts(phrases: heardPhrases, turns: ordered, transcript: transcript)
+                        ?? SpeakerSplit.apportion(transcript, across: ordered)
                     let built = Self.timedSegments(turns: ordered, texts: parts, previous: draft.segments, fallback: draft.segments.first?.language ?? .fr)
                     if built.isEmpty {
                         note(text("job.turnEmpty"))
@@ -1060,27 +1157,8 @@ final class AppModel {
                         } else {
                             samples = owned.map { ($0.start, $0.end) }
                         }
-                        var clips: [URL] = []
-                        var gathered = 0.0
-                        for sample in samples where gathered < 10 {
-                            let room = 10 - gathered
-                            let length = min(room, sample.end - sample.start)
-                            guard length >= 0.4 else { continue }
-                            let begin = sample.start + max(0, (sample.end - sample.start - length) / 2)
-                            if let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) {
-                                clips.append(slice)
-                                gathered += length
-                            }
-                        }
-                        let source: URL
-                        if clips.count > 1, let joined = try? await MediaService.join(urls: clips) {
-                            source = joined
-                        } else {
-                            source = clips.first ?? audio
-                        }
-                        let filled = (try? await MediaService.repeatUntil(url: source, seconds: 8)) ?? source
                         note(text("job.refN", speaker))
-                        references[speaker] = try await CloneEngine.shared.referenceClip(from: filled)
+                        references[speaker] = try await voiceReference(audio: audio, samples: samples, speaker: speaker)
                     }
                     var spokenClips: [(url: URL, line: SpokenLine)] = []
                     for (index, line) in lines.enumerated() {
@@ -1332,6 +1410,47 @@ final class AppModel {
         case .unsupported: L10n.t("job.unsupported")
         @unknown default: L10n.t("job.unknown")
         }
+    }
+
+    /// Puts each timed line on the voice that was speaking then.
+    /// A split by length mixed the interviewer's question into the woman's answer.
+    /// Nil when the timed lines do not cover enough of the transcript.
+    static func phraseTexts(phrases: [SpeechEngine.TimedPhrase], turns: [SpeakerSplit.Turn], transcript: String) -> [String]? {
+        guard !turns.isEmpty else { return nil }
+        let usable = phrases
+            .map { phrase -> SpeechEngine.TimedPhrase in
+                var copy = phrase
+                copy.text = phrase.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return copy
+            }
+            .filter { !$0.text.isEmpty && $0.end > $0.start }
+            .sorted { $0.start < $1.start }
+        let covered = usable.reduce(0) { $0 + $1.text.count }
+        guard covered > 40, covered * 2 >= max(1, transcript.count) else { return nil }
+        var buckets = Array(repeating: [String](), count: turns.count)
+        for phrase in usable {
+            var best = 0
+            var bestOverlap = 0.0
+            for (index, turn) in turns.enumerated() {
+                let overlap = min(phrase.end, turn.end) - max(phrase.start, turn.start)
+                if overlap > bestOverlap {
+                    bestOverlap = overlap
+                    best = index
+                }
+            }
+            if bestOverlap <= 0.02 {
+                let middle = (phrase.start + phrase.end) / 2
+                best = turns.indices.min { left, right in
+                    abs((turns[left].start + turns[left].end) / 2 - middle)
+                        < abs((turns[right].start + turns[right].end) / 2 - middle)
+                } ?? 0
+            }
+            buckets[best].append(phrase.text)
+        }
+        let joined = buckets.map { $0.joined(separator: " ") }
+        guard joined.contains(where: { !$0.isEmpty }) else { return nil }
+        print("[Mimika] placed \(usable.count) timed lines on the voices, not by length")
+        return joined
     }
 
     /// Uses SpeechAnalyzer word times when they cover this passage.

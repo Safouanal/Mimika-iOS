@@ -261,11 +261,23 @@ enum MediaService {
         return Float(1200 * log2(takeFixed / referencePitch))
     }
 
-    /// A short line is often measured an octave off. Bring it back beside the reference.
+    /// Absolute cents between two fundamentals. An octave is not folded away:
+    /// 200 Hz and 110 Hz are different people, not the same note.
+    static func pitchGap(_ left: Double, _ right: Double) -> Double {
+        guard left > 60, right > 60 else { return 1_000 }
+        return abs(1200 * log2(left / right))
+    }
+
+    static func pitchHz(of url: URL) -> Double? {
+        guard let audio = try? readSamples(url: url, from: 0, to: 3.5) else { return nil }
+        return medianFrequency(audio.values, rate: audio.rate)
+    }
+
+    /// Only a real octave. 200 Hz against 110 Hz (ratio 1.8) stays put.
     private static func unwrap(_ pitch: Double, toward reference: Double) -> Double {
         var value = pitch
-        if value > reference * 1.6 { value /= 2 }
-        if value < reference * 0.62 { value *= 2 }
+        if value > reference * 1.9 { value /= 2 }
+        if value < reference / 1.9 { value *= 2 }
         return value
     }
 
@@ -281,55 +293,100 @@ enum MediaService {
         }
         let takeFixed = unwrap(takePitch, toward: referencePitch)
         let cents = 1200 * log2(referencePitch / takeFixed)
+        if abs(cents) > 1000 {
+            print(String(format: "[Mimika] pitch left alone, %.0f Hz vs %.0f Hz", takeFixed, referencePitch))
+            return take
+        }
         guard abs(cents) >= 45 else { return take }
-        let shift = Float(min(1400, max(-1400, cents)))
-        print(String(format: "[Mimika] pitch %.0f Hz -> %.0f Hz (%+.0f cents)", takePitch, referencePitch, shift))
+        let shift = Float(cents)
+        print(String(format: "[Mimika] pitch %.0f Hz -> %.0f Hz (%+.0f cents)", takeFixed, referencePitch, shift))
         return (try? shiftPitch(audio: take, cents: shift)) ?? take
     }
 
+    /// YIN cumulative mean normalized difference. The first dip under the
+    /// threshold is the fundamental; an autocorrelation peak locks onto a harmonic.
     private static func medianFrequency(_ samples: [Float], rate: Double) -> Double? {
-        guard samples.count > Int(rate * 0.25) else { return nil }
-        let window = min(samples.count / 2, Int(rate * 0.04))
-        let hop = max(1, window / 2)
-        let minLag = max(1, Int(rate / 400))
-        let maxLag = min(window - 2, Int(rate / 70))
-        guard window > maxLag + 2, maxLag > minLag + 2 else { return nil }
+        guard rate > 1000, samples.count > Int(rate * 0.25) else { return nil }
+        let target = 16_000.0
+        let audio: [Float]
+        let usedRate: Double
+        if abs(rate - target) > 50 {
+            audio = resample(samples, from: rate, to: target)
+            usedRate = target
+        } else {
+            audio = samples
+            usedRate = rate
+        }
+        guard audio.count > Int(usedRate * 0.25) else { return nil }
+        let cap = Int(usedRate * 3.2)
+        let scanned: [Float]
+        if audio.count > cap {
+            let begin = max(0, (audio.count - cap) / 2)
+            scanned = Array(audio[begin..<min(audio.count, begin + cap)])
+        } else {
+            scanned = audio
+        }
+        let minLag = max(2, Int(usedRate / 400))
+        let maxLag = min(scanned.count / 2, Int(usedRate / 70))
+        let window = min(scanned.count, maxLag + Int(usedRate * 0.03))
+        guard maxLag > minLag + 4, window > maxLag + 2 else { return nil }
+        let hop = max(1, Int(usedRate * 0.02))
         var pitches: [Double] = []
         var start = 0
-        while start + window < samples.count {
+        while start + window <= scanned.count {
             var energy: Float = 0
             for index in 0..<window {
-                let sample = samples[start + index]
+                let sample = scanned[start + index]
                 energy += sample * sample
             }
             energy /= Float(window)
             if energy > 0.0008 {
-                var bestLag = minLag
-                var best: Float = 0
-                var lag = minLag
-                while lag <= maxLag {
+                var diff = [Float](repeating: 0, count: maxLag + 1)
+                var tau = 1
+                while tau <= maxLag {
                     var sum: Float = 0
                     var index = 0
-                    let limit = window - lag
+                    let limit = window - tau
                     while index < limit {
-                        sum += samples[start + index] * samples[start + index + lag]
+                        let delta = scanned[start + index] - scanned[start + index + tau]
+                        sum += delta * delta
                         index += 2
                     }
-                    if sum > best {
-                        best = sum
-                        bestLag = lag
+                    diff[tau] = sum
+                    tau += 1
+                }
+                var cmndf = [Float](repeating: 1, count: maxLag + 1)
+                var running: Float = 0
+                tau = 1
+                while tau <= maxLag {
+                    running += diff[tau]
+                    cmndf[tau] = running > 1e-8 ? diff[tau] * Float(tau) / running : 1
+                    tau += 1
+                }
+                tau = minLag
+                var chosen: Int?
+                while tau < maxLag {
+                    if cmndf[tau] < 0.20 {
+                        var dip = tau
+                        while dip + 1 < maxLag, cmndf[dip + 1] < cmndf[dip] {
+                            dip += 1
+                        }
+                        chosen = dip
+                        break
                     }
-                    lag += 1
+                    tau += 1
                 }
-                var zero: Float = 0
-                var index = 0
-                while index < window {
-                    let sample = samples[start + index]
-                    zero += sample * sample
-                    index += 2
-                }
-                if zero > 0, best / zero > 0.32 {
-                    pitches.append(rate / Double(bestLag))
+                if let best = chosen {
+                    var period = Double(best)
+                    let previous = Double(cmndf[best - 1])
+                    let current = Double(cmndf[best])
+                    let next = Double(cmndf[best + 1])
+                    let denom = previous - 2 * current + next
+                    if abs(denom) > 1e-8 {
+                        let delta = 0.5 * (previous - next) / denom
+                        if delta > -1, delta < 1 { period += delta }
+                    }
+                    if period > 1 { pitches.append(usedRate / period) }
                 }
             }
             start += hop
@@ -712,7 +769,7 @@ enum MediaService {
         levels.sort()
         let floor = levels[levels.count / 8]
         let speech = levels[(levels.count * 3) / 4]
-        return speech > 0.01 && floor < speech * 0.22
+        return speech > 0.01 && floor < speech * 0.45
     }
 
     /// Paints the original voice's spectral shape onto the clone.
@@ -772,10 +829,10 @@ private enum VoicePaint {
             let hertz = nyquist * Float(bin) / Float(bins)
             var ratio = expf(referenceEnvelope[bin] - takeEnvelope[bin])
             if !ratio.isFinite { ratio = 1 }
-            ratio = min(2.4, max(0.42, ratio))
-            var mix: Float = 0.82
-            if hertz < 90 { mix = 0.3 }
-            if hertz > 6800 { mix = 0.28 }
+            ratio = min(1.45, max(0.70, ratio))
+            var mix: Float = 0.39
+            if hertz < 90 { mix = 0.22 }
+            if hertz > 6800 { mix = 0.20 }
             gain[bin] = 1 + mix * (ratio - 1)
         }
         gain = smooth(gain, radius: 4)

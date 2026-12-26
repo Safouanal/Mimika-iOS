@@ -56,11 +56,12 @@ enum SpeakerSplit {
                 publishHeard(embedded.map { HeardClip(start: $0.0.start, end: $0.0.end, embedding: $0.1) })
                 return (try? await offline(url: url, threshold: 0.55)) ?? []
             }
+            let windows = assignmentWindows(regions)
             var labeled: [Turn] = []
-            for (index, region) in regions.enumerated() {
+            for (index, region) in windows.enumerated() {
                 try await feed?.checkpoint()
                 if index % 2 == 0 {
-                    feed?.set(String(format: L10n.t("inspect.assign"), index + 1, regions.count))
+                    feed?.set(String(format: L10n.t("inspect.assign"), index + 1, windows.count))
                 }
                 let embedding = embedClip(region, samples: samples, diarizer: diarizer)
                 heard.append(HeardClip(start: region.start, end: region.end, embedding: embedding))
@@ -334,15 +335,55 @@ enum SpeakerSplit {
         return regions
     }
 
+    /// Long stretches are cut so a second person who starts talking
+    /// without a long pause still gets their own embedding.
+    private static func assignmentWindows(_ regions: [Turn]) -> [Turn] {
+        var windows: [Turn] = []
+        for region in regions {
+            guard region.end - region.start > 2.4 else {
+                windows.append(region)
+                continue
+            }
+            var cursor = region.start
+            while cursor < region.end - 0.05 {
+                let remain = region.end - cursor
+                if remain < 1.2 {
+                    if let last = windows.indices.last, windows[last].start >= region.start - 0.001 {
+                        windows[last].end = region.end
+                    } else {
+                        windows.append(Turn(speaker: "", start: cursor, end: region.end))
+                    }
+                    break
+                }
+                let width = min(1.5, remain)
+                windows.append(Turn(speaker: "", start: cursor, end: cursor + width))
+                cursor += width
+            }
+        }
+        return windows
+    }
+
     private static func probeClips(_ regions: [Turn]) -> [Turn] {
         var slices: [Turn] = []
-        for region in regions where region.end - region.start >= 2 {
-            let clip = min(3.2, region.end - region.start)
-            let start = region.start + max(0, (region.end - region.start - clip) / 2)
-            slices.append(Turn(speaker: "", start: start, end: start + clip))
+        for region in regions where region.end - region.start >= 1.6 {
+            let length = region.end - region.start
+            if length <= 3.2 {
+                let clip = min(3.2, length)
+                let start = region.start + max(0, (length - clip) / 2)
+                slices.append(Turn(speaker: "", start: start, end: start + clip))
+                continue
+            }
+            var cursor = region.start
+            while cursor + 1.6 < region.end {
+                let end = min(region.end, cursor + 1.8)
+                if end - cursor >= 1.6 {
+                    slices.append(Turn(speaker: "", start: cursor, end: end))
+                }
+                cursor += 2.4
+            }
         }
-        if slices.count > 32 {
-            let step = Double(slices.count) / 32
+        if slices.count > 48 {
+            let step = Double(slices.count) / 48
             slices = stride(from: 0.0, to: Double(slices.count), by: step).map { slices[min(slices.count - 1, Int($0))] }
         }
         return slices

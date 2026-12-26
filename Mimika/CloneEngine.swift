@@ -56,10 +56,7 @@ actor CloneEngine {
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let pack = Self.language(for: language)
         let manager = try await manager(for: pack)
-        let cleaned = await DeepFilter.shared.cleaned(reference)
-        // Denoising makes an old voice and a young one closer. Keep the raw
-        // clip when the dialogue is already clean.
-        let source = MediaService.keepsTimbre(of: reference) ? reference : cleaned
+        let source = await Self.audibleReference(reference)
         // The Mimi embedding is not tied to a language. One clone serves every pack.
         let key = source.path
         let voice: PocketTtsVoiceData
@@ -95,8 +92,22 @@ actor CloneEngine {
             }
         }
         let pitched = MediaService.matchPitch(of: output, to: source)
-        let settled = MediaService.matchPitch(of: pitched, to: source)
-        return MediaService.colorVoice(of: settled, like: source)
+        return MediaService.colorVoice(of: pitched, like: source)
+    }
+
+    /// Studio dialogue is already clean. Denoising pulls an old voice and a
+    /// young one toward each other, so it runs only on a noisy reference,
+    /// and only when it does not move the pitch.
+    private static func audibleReference(_ reference: URL) async -> URL {
+        if MediaService.keepsTimbre(of: reference) { return reference }
+        let cleaned = await DeepFilter.shared.cleaned(reference)
+        if let raw = MediaService.pitchHz(of: reference),
+           let next = MediaService.pitchHz(of: cleaned),
+           MediaService.pitchGap(raw, next) > 80 {
+            print(String(format: "[Mimika] denoise moved the voice %.0f Hz -> %.0f Hz, keeping the original", raw, next))
+            return reference
+        }
+        return cleaned
     }
 
     private static func clean(_ text: String) -> String {
