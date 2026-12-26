@@ -79,6 +79,10 @@ enum SpeechEngine {
         await LocalTranscriber.shared.prepare()
     }
 
+    static func releaseLocal() async {
+        await LocalTranscriber.shared.release()
+    }
+
     static func transcribeSlice(audioURL: URL) async throws -> String {
         try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask {
@@ -412,6 +416,10 @@ private actor LocalTranscriber {
 
     func prepare() async {
         _ = try? await ready()
+    }
+
+    func release() {
+        manager = nil
     }
 
     func transcribe(url: URL, progress: @escaping @MainActor (String) -> Void) async throws -> String {

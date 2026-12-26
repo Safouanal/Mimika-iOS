@@ -29,6 +29,11 @@ actor DeepFilter {
         }
     }
 
+    /// The CoreML model stays resident. Drop it before the voice engine loads.
+    func unload() {
+        ready = nil
+    }
+
     private func load() async throws -> Filter {
         if let ready { return ready }
         let folder = try await ModelFetch.directory(

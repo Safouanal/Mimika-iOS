@@ -1118,18 +1118,6 @@ final class AppModel {
                         let reason = translationError ?? text("job.sameText")
                         note(text("job.speakSource", reason))
                     }
-                    detail(&job, "clone", text("job.voiceLoad"))
-                    for language in Set(lines.map(\.language)) {
-                        try await CloneEngine.shared.prepare(language: language) { message in
-                            Task { @MainActor in
-                                self.note(message)
-                                guard var current = self.job,
-                                      let index = current.steps.firstIndex(where: { $0.id == "clone" }) else { return }
-                                current.steps[index].detail = message
-                                self.job = current
-                            }
-                        }
-                    }
                     var references: [String: URL] = [:]
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
                     print("[Mimika] dubbing \(speakers.count) voice(s): \(speakers.joined(separator: ", "))")
@@ -1149,7 +1137,22 @@ final class AppModel {
                             samples = owned.map { ($0.start, $0.end) }
                         }
                         note(text("job.refN", speaker))
-                        references[speaker] = try await voiceReference(audio: audio, samples: samples, speaker: speaker)
+                        let clip = try await voiceReference(audio: audio, samples: samples, speaker: speaker)
+                        references[speaker] = await CloneEngine.shared.audition(clip)
+                    }
+                    await DeepFilter.shared.unload()
+                    await SpeechEngine.releaseLocal()
+                    detail(&job, "clone", text("job.voiceLoad"))
+                    for language in Set(lines.map(\.language)) {
+                        try await CloneEngine.shared.prepare(language: language) { message in
+                            Task { @MainActor in
+                                self.note(message)
+                                guard var current = self.job,
+                                      let index = current.steps.firstIndex(where: { $0.id == "clone" }) else { return }
+                                current.steps[index].detail = message
+                                self.job = current
+                            }
+                        }
                     }
                     var spokenClips: [(url: URL, line: SpokenLine)] = []
                     for (index, line) in lines.enumerated() {
@@ -1158,7 +1161,7 @@ final class AppModel {
                         detail(&job, "clone", voiceLine)
                         let reference = references[line.speaker] ?? references.values.first
                         guard let reference else { throw CloneEngineError.empty }
-                        let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language)
+                        let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language, denoise: false)
                         spokenClips.append((wav, line))
                     }
                     try set(&job, "clone", "done")

@@ -1,5 +1,7 @@
 import AVFoundation
+import Darwin
 import Foundation
+import MLX
 import Qwen3TTS
 
 /// Qwen3-TTS 0.6B, 8 bits, téléchargé une fois dans l’app.
@@ -29,6 +31,7 @@ actor QwenVoice {
 
     func prepare(note: @escaping @Sendable (String) -> Void) async throws {
         if pipeline != nil { return }
+        Self.tightenMemory()
         let folder = try await download(note: note)
         note("Préparation de l’encodeur de voix…")
         try await Task.detached(priority: .userInitiated) {
@@ -61,15 +64,35 @@ actor QwenVoice {
             }
             embeddings[key] = made
             embedding = made
+            Self.tightenMemory()
         }
         // 0.7 laisse de l’intonation. 0.4, utilisé avec Pocket, aplatissait la voix.
         let samples = await Task.detached(priority: .userInitiated) {
             pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7))
         }.value
+        Self.tightenMemory()
         guard samples.count > 2_400 else { throw CloneEngineError.empty }
         let url = try Self.write(samples)
         print(String(format: "[Mimika] Qwen spoke %.1fs, no spectral paint", Double(samples.count) / 24_000))
         return url
+    }
+
+    /// MLX garde par défaut tout le cache GPU. Sur iPhone ce cache dépasse
+    /// le palier mémoire dès la première phrase. On le borne une fois, sans
+    /// redescendre ensuite sous le poids déjà chargé, puis on vide le cache.
+    private static var didCapMemory = false
+
+    private static func tightenMemory() {
+        Memory.cacheLimit = 48 * 1024 * 1024
+        if !didCapMemory {
+            let available = Int(os_proc_available_memory())
+            let margin = 1_800_000_000
+            let cap = max(2_400_000_000, available - margin)
+            Memory.memoryLimit = cap
+            didCapMemory = true
+            print(String(format: "[Mimika] Qwen memory cap %.0f Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
+        }
+        Memory.clearCache()
     }
 
     private func download(note: @escaping @Sendable (String) -> Void) async throws -> URL {

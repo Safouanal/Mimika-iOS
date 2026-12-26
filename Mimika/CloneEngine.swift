@@ -40,11 +40,15 @@ actor CloneEngine {
         try await QwenVoice.shared.prepare(note: note)
     }
 
-    func speak(text: String, reference: URL, language: LangCode) async throws -> URL {
+    func audition(_ reference: URL) async -> URL {
+        await Self.audibleReference(reference)
+    }
+
+    func speak(text: String, reference: URL, language: LangCode, denoise: Bool = true) async throws -> URL {
         _ = language
         let spoken = Self.clean(text)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
-        let source = await Self.audibleReference(reference)
+        let source = denoise ? await Self.audibleReference(reference) : reference
         let output = try await QwenVoice.shared.speak(text: spoken, reference: source)
         // Le décalage de hauteur n’est corrigé que s’il est net.
         // Un petit décalage passé dans le vocodeur rendait Pocket métallique.

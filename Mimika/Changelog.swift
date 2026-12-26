@@ -13,6 +13,15 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.2",
+            date: "26 déc. 2026",
+            changes: [
+                "Qwen ne dépasse plus le palier mémoire : le cache du modèle est borné, et l’app demande la mémoire étendue de l’iPhone.",
+                "La transcription locale et le débruitage sont libérés avant de charger la voix.",
+                "Le modèle déjà téléchargé est réutilisé."
+            ]
+        ),
+        Note(
             version: "0.10.1",
             date: "26 déc. 2026",
             changes: [
