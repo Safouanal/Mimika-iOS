@@ -1155,13 +1155,48 @@ final class AppModel {
                         }
                     }
                     var spokenClips: [(url: URL, line: SpokenLine)] = []
+                    // Qwen fait environ 2 images par seconde sur cet iPhone.
+                    // 4 minutes de voix, plus la minute déjà passée, restent sous 5.
+                    let voiceDeadline = Date().addingTimeInterval(4 * 60)
+                    var framesPerSecond = 2.0
+                    var charsLeft = lines.reduce(0) { $0 + max(1, $1.text.count) }
                     for (index, line) in lines.enumerated() {
                         let voiceLine = text("job.voicePerson", index + 1, lines.count, line.speaker, line.language.displayName(in: appLanguage))
                         note(voiceLine)
                         detail(&job, "clone", voiceLine)
                         let reference = references[line.speaker] ?? references.values.first
                         guard let reference else { throw CloneEngineError.empty }
-                        let wav = try await CloneEngine.shared.speak(text: line.text, reference: reference, language: line.language, denoise: false)
+                        let left = voiceDeadline.timeIntervalSinceNow
+                        if left < 8 {
+                            note("Temps dépassé pour rester sous 5 minutes. La suite de la voix est coupée.")
+                            print(String(format: "[Mimika] voice budget exhausted, %d lines left", lines.count - index))
+                            break
+                        }
+                        let share = Double(max(1, line.text.count)) / Double(max(1, charsLeft))
+                        let budget = left * share * 0.9
+                        let window = max(0.8, line.end - line.start)
+                        let windowTokens = Int((window * 12 * 1.1).rounded()) + 6
+                        let budgetTokens = max(12, Int(budget * framesPerSecond))
+                        let maxTokens = min(280, min(windowTokens, budgetTokens))
+                        print(String(format: "[Mimika] voice budget %.0fs, max %d frames, window %.1fs", budget, maxTokens, window))
+                        let started = Date()
+                        let wav = try await CloneEngine.shared.speak(
+                            text: line.text,
+                            reference: reference,
+                            language: line.language,
+                            denoise: false,
+                            maxTokens: maxTokens
+                        )
+                        let elapsed = Date().timeIntervalSince(started)
+                        if elapsed > 0.4 {
+                            let seconds = CMTimeGetSeconds(try await AVURLAsset(url: wav).load(.duration))
+                            if seconds.isFinite, seconds > 0.2 {
+                                let observed = seconds * 12 / elapsed
+                                framesPerSecond = framesPerSecond * 0.35 + observed * 0.65
+                                print(String(format: "[Mimika] voice rate %.1f frames/s", framesPerSecond))
+                            }
+                        }
+                        charsLeft -= max(1, line.text.count)
                         spokenClips.append((wav, line))
                     }
                     try set(&job, "clone", "done")

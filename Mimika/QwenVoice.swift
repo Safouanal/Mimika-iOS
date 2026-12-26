@@ -50,7 +50,7 @@ actor QwenVoice {
         note("Qwen3-TTS prêt.")
     }
 
-    func speak(text: String, reference: URL) async throws -> URL {
+    func speak(text: String, reference: URL, maxTokens: Int) async throws -> URL {
         guard let pipeline else { throw CloneEngineError.failed("Qwen3-TTS n’est pas chargé.") }
         let key = reference.path
         let embedding: [Float]
@@ -68,7 +68,7 @@ actor QwenVoice {
         // 0.7 laisse de l’intonation. 0.4, utilisé avec Pocket, aplatissait la voix.
         let started = Date()
         let samples = await Task.detached(priority: .userInitiated) {
-            pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7))
+            pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7), maxTokens: maxTokens)
         }.value
         let seconds = Double(samples.count) / 24_000
         print(String(format: "[Mimika] Qwen spoke %.1fs in %.0fs, no spectral paint", seconds, Date().timeIntervalSince(started)))

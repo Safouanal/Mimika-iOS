@@ -13,6 +13,14 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.4",
+            date: "26 déc. 2026",
+            changes: [
+                "La voix s’arrête au bout de 4 minutes, pour que le doublage entier reste sous 5.",
+                "Chaque phrase ne dure pas plus longtemps que sa place dans la vidéo."
+            ]
+        ),
+        Note(
             version: "0.10.3",
             date: "26 déc. 2026",
             changes: [
