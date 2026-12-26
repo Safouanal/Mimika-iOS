@@ -92,6 +92,99 @@ enum AppleReview {
         return Set(ids)
     }
 
+    /// A second translation, from Apple Intelligence, independent of the Translation framework.
+    /// Returns nil when that model is off, refuses, or answers with notes instead of speech.
+    static func secondTranslation(source: String, from: String, to: String) async -> String? {
+        let spoken = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard spoken.count >= 2 else { return nil }
+        let prompt = """
+        Translate this spoken line from \(from) into \(to).
+        Reply with only the words a person would say. No quotes, no notes, no labels.
+        \(spoken)
+        """
+        guard let answer = await ask(prompt) else { return nil }
+        let clean = spokenOnly(answer)
+        guard fits(clean, near: spoken) else { return nil }
+        return clean
+    }
+
+    /// Keeps the better of the two lines, or a blend when each one has something the other missed.
+    static func prefer(source: String, apple: String, other: String, seconds: Double) async -> (text: String, mixed: Bool) {
+        if alike(apple, other) { return (apple, false) }
+        let prompt = """
+        Two translations of one spoken line. Keep every fact. Do not add a fact. Do not drop a clause.
+        If one is clearly better to say aloud, reply with that one. If each missed something, blend them into one line.
+        Reply with only the line to speak.
+        Source: \(source)
+        A: \(apple)
+        B: \(other)
+        """
+        if let answer = await ask(prompt) {
+            let clean = spokenOnly(answer)
+            let longest = max(words(apple), words(other))
+            let count = words(clean)
+            if count >= max(2, Int(Double(longest) * 0.6)), count <= Int(Double(longest) * 1.45) + 2, sharesWords(clean, apple) || sharesWords(clean, other) {
+                let mixed = !alike(clean, apple) && !alike(clean, other)
+                return (clean, mixed)
+            }
+        }
+        return (closer(apple, other, seconds: seconds), false)
+    }
+
+    private static func spokenOnly(_ answer: String) -> String {
+        let banned = ["PEOPLE", "MERGE", "RESET", "NONE", "ID "]
+        for raw in answer.split(separator: "\n") {
+            var line = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.contains("|") else { continue }
+            let upper = line.uppercased()
+            if banned.contains(where: { upper.contains($0) }) { continue }
+            if line.hasPrefix("\"") || line.hasPrefix("«") { line.removeFirst() }
+            if line.hasSuffix("\"") || line.hasSuffix("»") { line.removeLast() }
+            return line.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    private static func fits(_ line: String, near source: String) -> Bool {
+        let count = words(line)
+        let original = words(source)
+        guard count >= 1, !line.contains("|") else { return false }
+        if original >= 6, count < max(2, original / 3) { return false }
+        if original >= 4, count > original * 3 { return false }
+        return true
+    }
+
+    private static func words(_ text: String) -> Int {
+        text.split(whereSeparator: \.isWhitespace).count
+    }
+
+    private static func tokens(_ text: String) -> Set<String> {
+        Set(text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+    }
+
+    private static func alike(_ left: String, _ right: String) -> Bool {
+        let a = tokens(left)
+        let b = tokens(right)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        let shared = a.intersection(b).count
+        return Double(shared) / Double(max(a.count, b.count)) > 0.82
+    }
+
+    private static func sharesWords(_ line: String, _ other: String) -> Bool {
+        let a = tokens(line)
+        let b = tokens(other)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return Double(a.intersection(b).count) / Double(b.count) >= 0.34
+    }
+
+    private static func closer(_ apple: String, _ other: String, seconds: Double) -> String {
+        let expected = max(3, seconds * 2.3)
+        func distance(_ text: String) -> Double {
+            abs(Double(words(text)) - expected)
+        }
+        return distance(other) + 0.5 < distance(apple) ? other : apple
+    }
+
     private static func ask(_ prompt: String) async -> String? {
         #if canImport(FoundationModels)
         if #available(iOS 26, *) {
