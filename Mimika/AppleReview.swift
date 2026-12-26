@@ -157,17 +157,35 @@ enum AppleReview {
         guard spoken.count >= 8 else { return line }
         let prompt = """
         Rewrite this \(to) dubbing line as normal spoken \(to).
-        Do not translate word for word. "Just you saw" is wrong; a person says "You saw" or "Look".
+        Fix grammar. Do not translate word for word.
+        "rent it out very expensive" is wrong; say "rent it out for a lot of money".
+        "it's not for me" is wrong when the person means it is not their fault; say "it's not my fault".
         Keep every fact. Do not add facts. Do not explain.
         Reply with only the spoken line.
         Meaning: \(source)
         Line: \(spoken)
         """
-        guard let answer = await ask(prompt) else { return line }
+        guard let answer = await ask(prompt) else { return polish(source: source, line: line) }
         let clean = spokenOnly(answer)
-        guard words(clean) >= max(2, Int(Double(words(spoken)) * 0.6)) else { return line }
-        guard fits(clean, near: spoken) else { return line }
-        return clean
+        guard words(clean) >= max(2, Int(Double(words(spoken)) * 0.6)) else { return polish(source: source, line: line) }
+        guard fits(clean, near: spoken) else { return polish(source: source, line: line) }
+        return polish(source: source, line: clean)
+    }
+
+    /// Repairs the French calques every on-device engine keeps choosing.
+    private static func polish(source: String, line: String) -> String {
+        var text = line
+        let folded = source.folding(options: .diacriticInsensitive, locale: Locale(identifier: "fr")).lowercased()
+        if folded.contains("cher"),
+           let regex = try? NSRegularExpression(pattern: #"(?i)\brent(?:\s+it(?:\s+out)?)?\s+very,?\s+very\s+expensive\b"#) {
+            let range = NSRange(text.startIndex..., in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "rent it out for a lot of money")
+        }
+        if folded.contains("pas pour moi") {
+            text = text.replacingOccurrences(of: "it's not for me", with: "it's not my fault", options: .caseInsensitive)
+            text = text.replacingOccurrences(of: "it is not for me", with: "it's not my fault", options: .caseInsensitive)
+        }
+        return text
     }
 
     private static func spokenOnly(_ answer: String) -> String {
@@ -218,6 +236,7 @@ enum AppleReview {
                 let response = try await session.respond(to: prompt)
                 return response.content
             } catch {
+                print("[Mimika] apple rewrite refused: \(error.localizedDescription)")
                 return nil
             }
         }
