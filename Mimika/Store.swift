@@ -386,6 +386,14 @@ final class AppModel {
                 if after != before { noteInspect(text("people.corrected")) }
                 found = adjusted
             }
+            if peopleGuess == 1, Set(found.map(\.speaker)).count != 1 {
+                found = found.map { turn in
+                    var copy = turn
+                    copy.speaker = "1"
+                    return copy
+                }
+                noteInspect(text("people.corrected"))
+            }
             try Task.checkCancellation()
             try await inspectFeed.checkpoint()
             inspectFeed.set("")
@@ -462,7 +470,9 @@ final class AppModel {
             draft.segments = cards
             self.draft = draft
             let detected = Set(cards.map(\.speaker)).count
-            if let guess = peopleGuess, guess > 0 {
+            if let guess = peopleGuess, guess == 1 {
+                speakerClash = nil
+            } else if let guess = peopleGuess, guess > 0 {
                 let differs = guess >= 5 ? detected < 5 : detected != guess
                 speakerClash = differs ? SpeakerClash(chosen: guess, detected: detected) : nil
             } else {
@@ -1006,6 +1016,7 @@ final class AppModel {
                     pulse.cancel()
                     var references: [String: URL] = [:]
                     let speakers = Array(Set(lines.map(\.speaker))).sorted()
+                    print("[Mimika] dubbing \(speakers.count) voice(s): \(speakers.joined(separator: ", "))")
                     for speaker in speakers {
                         let owned = draft.turns
                             .filter { $0.speaker == speaker && $0.end - $0.start >= 0.45 }

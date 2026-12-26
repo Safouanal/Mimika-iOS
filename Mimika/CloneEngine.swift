@@ -73,16 +73,30 @@ actor CloneEngine {
         // Capped so the sampler stays on this voice instead of drifting
         // toward the pack's average speaker. English is already tuned to 0.3.
         let temperature = min(0.4, pack.defaultTemperature)
-        let wav = try await manager.synthesize(
+        var wav = try await manager.synthesize(
             text: spoken,
             voiceData: voice,
             temperature: temperature
         )
         guard !wav.isEmpty else { throw CloneEngineError.empty }
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
+        var output = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
         try wav.write(to: output, options: .atomic)
+        if let gap = MediaService.centsOff(output, from: source), abs(gap) > 180 {
+            print(String(format: "[Mimika] same voice drifted %+.0f cents, speaking it again", gap))
+            let retry = try await manager.synthesize(text: spoken, voiceData: voice, temperature: min(0.2, temperature))
+            if !retry.isEmpty {
+                let other = FileManager.default.temporaryDirectory.appendingPathComponent("mimika-clone-\(UUID().uuidString).wav")
+                try retry.write(to: other, options: .atomic)
+                let again = abs(MediaService.centsOff(other, from: source) ?? gap)
+                if again < abs(gap) {
+                    wav = retry
+                    output = other
+                }
+            }
+        }
         let pitched = MediaService.matchPitch(of: output, to: source)
-        return MediaService.colorVoice(of: pitched, like: source)
+        let settled = MediaService.matchPitch(of: pitched, to: source)
+        return MediaService.colorVoice(of: settled, like: source)
     }
 
     private static func clean(_ text: String) -> String {

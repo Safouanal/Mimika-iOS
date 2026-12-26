@@ -110,7 +110,9 @@ enum SpeakerSplit {
         }
         guard !voiced.isEmpty else { return nil }
         let groups: [[Int]]
-        if hint >= 5 {
+        if hint == 1 {
+            groups = [Array(voiced.indices)]
+        } else if hint >= 5 {
             groups = cluster(voiced, join: 0.82, stopAt: 5)
         } else {
             var current = cluster(voiced, join: 0.74, stopAt: 1)

@@ -156,15 +156,16 @@ enum AppleReview {
         let spoken = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard spoken.count >= 8 else { return line }
         let prompt = """
-        Rewrite this \(to) dubbing line so it sounds spoken, not translated word for word.
-        Keep every fact. Do not add facts. Do not make it shorter. Do not explain.
+        Rewrite this \(to) dubbing line as normal spoken \(to).
+        Do not translate word for word. "Just you saw" is wrong; a person says "You saw" or "Look".
+        Keep every fact. Do not add facts. Do not explain.
         Reply with only the spoken line.
         Meaning: \(source)
         Line: \(spoken)
         """
         guard let answer = await ask(prompt) else { return line }
         let clean = spokenOnly(answer)
-        guard words(clean) >= max(2, Int(Double(words(spoken)) * 0.85)) else { return line }
+        guard words(clean) >= max(2, Int(Double(words(spoken)) * 0.6)) else { return line }
         guard fits(clean, near: spoken) else { return line }
         return clean
     }

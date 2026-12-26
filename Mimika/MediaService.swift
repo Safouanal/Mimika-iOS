@@ -248,6 +248,27 @@ enum MediaService {
         return wrote ? output : audio
     }
 
+    /// How far the clone sits from the reference, in cents. Positive means sharper.
+    static func centsOff(_ take: URL, from reference: URL) -> Float? {
+        guard let takeAudio = try? readSamples(url: take, from: 0, to: 12),
+              let referenceAudio = try? readSamples(url: reference, from: 0, to: 10),
+              let takePitch = medianFrequency(takeAudio.values, rate: takeAudio.rate),
+              let referencePitch = medianFrequency(referenceAudio.values, rate: referenceAudio.rate),
+              takePitch > 60, referencePitch > 60 else {
+            return nil
+        }
+        let takeFixed = unwrap(takePitch, toward: referencePitch)
+        return Float(1200 * log2(takeFixed / referencePitch))
+    }
+
+    /// A short line is often measured an octave off. Bring it back beside the reference.
+    private static func unwrap(_ pitch: Double, toward reference: Double) -> Double {
+        var value = pitch
+        if value > reference * 1.6 { value /= 2 }
+        if value < reference * 0.62 { value *= 2 }
+        return value
+    }
+
     /// Brings the cloned voice back to the original pitch. The clone often
     /// drifts up, so a male voice comes out sounding female.
     static func matchPitch(of take: URL, to reference: URL) -> URL {
@@ -258,7 +279,8 @@ enum MediaService {
               takePitch > 60, referencePitch > 60 else {
             return take
         }
-        let cents = 1200 * log2(referencePitch / takePitch)
+        let takeFixed = unwrap(takePitch, toward: referencePitch)
+        let cents = 1200 * log2(referencePitch / takeFixed)
         guard abs(cents) >= 45 else { return take }
         let shift = Float(min(1400, max(-1400, cents)))
         print(String(format: "[Mimika] pitch %.0f Hz -> %.0f Hz (%+.0f cents)", takePitch, referencePitch, shift))
