@@ -110,6 +110,8 @@ final class AppModel {
     /// 0 means “I don’t know”. 1...4 is an exact count. 5 means five or more.
     var peopleGuess: Int?
     var speakerClash: SpeakerClash?
+    /// Time ranges of the voice that talks the most, when the user asked for one person.
+    private var majoritySpans: [(Double, Double)] = []
     var recounting = false
     private var recountToken = 0
     var inspectPaused = false
@@ -228,6 +230,7 @@ final class AppModel {
     func stageImport(_ url: URL) {
         pendingImport = url
         speakerClash = nil
+        majoritySpans = []
         statusLine = ""
     }
 
@@ -262,6 +265,11 @@ final class AppModel {
 
     func setSpeakerCount(_ count: Int) async {
         guard !analyzing, let audioURL, var draft else { return }
+        if count == 1 {
+            majoritySpans = Self.longestVoice(in: draft.turns)
+        } else {
+            majoritySpans = []
+        }
         guard let found = SpeakerSplit.relabel(count: count), !found.isEmpty else { return }
         recountToken += 1
         let token = recountToken
@@ -309,6 +317,20 @@ final class AppModel {
 
     private func overlap(_ segment: Segment, _ turn: SpeakerSplit.Turn) -> Double {
         max(0, min(segment.end, turn.end) - max(segment.start, turn.start))
+    }
+
+    /// The voice that occupies the most time. Only those stretches are cloned.
+    private static func longestVoice(in turns: [SpeechTurn]) -> [(Double, Double)] {
+        let durations = Dictionary(grouping: turns, by: \.speaker).mapValues { group in
+            group.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+        }
+        guard let majority = durations.max(by: { $0.value < $1.value })?.key else { return [] }
+        let seconds = durations[majority] ?? 0
+        let others = durations.values.reduce(0, +) - seconds
+        print(String(format: "[Mimika] majority voice %@ speaks %.1fs, other splits %.1fs", majority, seconds, max(0, others)))
+        return turns
+            .filter { $0.speaker == majority && $0.end - $0.start >= 0.4 }
+            .map { ($0.start, $0.end) }
     }
 
     func retryInspect() {
@@ -380,6 +402,12 @@ final class AppModel {
             try await inspectFeed.checkpoint()
             noteInspect(text("inspect.people"))
             var found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
+            majoritySpans = []
+            if peopleGuess == 1 {
+                majoritySpans = Self.longestVoice(in: found.map {
+                    SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end)
+                })
+            }
             if let guess = peopleGuess, guess > 0, let adjusted = SpeakerSplit.fit(hint: guess), !adjusted.isEmpty {
                 let before = Set(found.map(\.speaker)).count
                 let after = Set(adjusted.map(\.speaker)).count
@@ -1021,13 +1049,24 @@ final class AppModel {
                         let owned = draft.turns
                             .filter { $0.speaker == speaker && $0.end - $0.start >= 0.45 }
                             .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+                        let samples: [(start: Double, end: Double)]
+                        if speakers.count == 1, !majoritySpans.isEmpty {
+                            samples = majoritySpans
+                                .map { (start: $0.0, end: $0.1) }
+                                .filter { $0.end - $0.start >= 0.4 }
+                                .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
+                            let seconds = samples.reduce(0.0) { $0 + ($1.1 - $1.0) }
+                            print(String(format: "[Mimika] cloning the majority voice, %.1fs of reference", seconds))
+                        } else {
+                            samples = owned.map { ($0.start, $0.end) }
+                        }
                         var clips: [URL] = []
                         var gathered = 0.0
-                        for turn in owned where gathered < 10 {
+                        for sample in samples where gathered < 10 {
                             let room = 10 - gathered
-                            let length = min(room, turn.end - turn.start)
+                            let length = min(room, sample.end - sample.start)
                             guard length >= 0.4 else { continue }
-                            let begin = turn.start + max(0, (turn.end - turn.start - length) / 2)
+                            let begin = sample.start + max(0, (sample.end - sample.start - length) / 2)
                             if let slice = try? await MediaService.slice(audio: audio, start: begin, end: begin + length) {
                                 clips.append(slice)
                                 gathered += length
