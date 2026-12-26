@@ -46,6 +46,7 @@
 				B10000000000000000000085 /* MLKitTranslate in Frameworks */,
 				B10000000000000000000088 /* Qwen3TTS in Frameworks */,
 				B10000000000000000000091 /* MLX in Frameworks */,
+				B10000000000000000000095 /* CosyVoiceTTS in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -94,6 +95,7 @@
 				B10000000000000000000084 /* MLKitTranslate */,
 				B10000000000000000000087 /* Qwen3TTS */,
 				B10000000000000000000090 /* MLX */,
+				B10000000000000000000094 /* CosyVoiceTTS */,
 			);
 			productName = Mimika;
 			productReference = B10000000000000000000030 /* Mimika.app */;
@@ -155,6 +157,7 @@
 				B10000000000000000000083 /* XCRemoteSwiftPackageReference "google-mlkit-swiftpm" */,
 				B10000000000000000000089 /* XCRemoteSwiftPackageReference "mlx-swift" */,
 				B10000000000000000000092 /* XCLocalSwiftPackageReference "Packages/mlx-swift-qwen3-tts" */,
+				B10000000000000000000093 /* XCLocalSwiftPackageReference "Packages/cosyvoice" */,
 			);
 			targets = (
 				B10000000000000000000040 /* Mimika */,
@@ -186,6 +189,7 @@
 		B10000000000000000000085 /* MLKitTranslate in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000084 /* MLKitTranslate */; };
 		B10000000000000000000088 /* Qwen3TTS in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000087 /* Qwen3TTS */; };
 		B10000000000000000000091 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000090 /* MLX */; };
+		B10000000000000000000095 /* CosyVoiceTTS in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000094 /* CosyVoiceTTS */; };
 /* End PBXBuildFile section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -220,6 +224,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/mlx-swift-qwen3-tts;
 		};
+		B10000000000000000000093 /* XCLocalSwiftPackageReference "Packages/cosyvoice" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/cosyvoice;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -242,6 +250,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B10000000000000000000089 /* XCRemoteSwiftPackageReference "mlx-swift" */;
 			productName = MLX;
+		};
+		B10000000000000000000094 /* CosyVoiceTTS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B10000000000000000000093 /* XCLocalSwiftPackageReference "Packages/cosyvoice" */;
+			productName = CosyVoiceTTS;
 		};
 /* End XCSwiftPackageProductDependency section */
 
@@ -348,7 +361,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.8;
+				MARKETING_VERSION = 0.11.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -387,7 +400,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.8;
+				MARKETING_VERSION = 0.11.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -410,7 +423,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.10.8;
+				MARKETING_VERSION = 0.11.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mimika.local.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -428,7 +441,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.10.8;
+				MARKETING_VERSION = 0.11.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mimika.local.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

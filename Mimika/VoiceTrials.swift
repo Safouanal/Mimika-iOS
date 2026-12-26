@@ -18,20 +18,20 @@ enum VoiceTrial {
     }
 
     /// Le premier essai. Les autres ne sont pas chargés.
-    static let current = "Qwen3-TTS 0.6B"
+    static let current = "CosyVoice3"
 
     static let list: [Engine] = [
         Engine(
             name: "Qwen3-TTS 0.6B",
             weight: "1,9 Go",
-            note: "En essai. Clone la voix, sans le filtre qui rend le son métallique.",
-            state: .testing
+            note: "Écarté. Trop lent sur l’iPhone : 192 ms par image, environ 2,3 s de calcul par seconde de voix.",
+            state: .out
         ),
         Engine(
             name: "CosyVoice3",
-            weight: "1,5 Go",
-            note: "En attente. Français, anglais, allemand, espagnol, italien. Demande le texte de l’extrait.",
-            state: .waiting
+            weight: "1,4 Go",
+            note: "En essai. La phrase est prédite, puis le vocodeur fait toute la voix. L’empreinte passe par le Neural Engine.",
+            state: .testing
         ),
         Engine(
             name: "MOSS-TTS-Nano",

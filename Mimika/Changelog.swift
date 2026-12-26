@@ -13,6 +13,14 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.11.0",
+            date: "26 déc. 2026",
+            changes: [
+                "Qwen est écarté : trop lent sur l’iPhone.",
+                "Essai de CosyVoice3. Le vocodeur fait la voix d’un coup, l’empreinte passe par le Neural Engine."
+            ]
+        ),
+        Note(
             version: "0.10.8",
             date: "26 déc. 2026",
             changes: [

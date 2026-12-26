@@ -816,6 +816,10 @@ final class AppModel {
         lines.append("Qwen")
         let qwen = QwenRunLog.lines()
         lines.append(contentsOf: qwen.isEmpty ? ["(rien encore)"] : qwen)
+        lines.append("")
+        lines.append("CosyVoice")
+        let cosy = CosyLog.lines()
+        lines.append(contentsOf: cosy.isEmpty ? ["(rien encore)"] : cosy)
         try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
         return url
     }

@@ -122,7 +122,7 @@ private struct DebugScreen: View {
                         .font(.system(size: 32, weight: .bold))
                     Text("Version \(AppChangelog.current.version)")
                         .font(.title2.weight(.bold))
-                    Text("Le journal Qwen note chaque phrase, chaque code et le vocodeur.")
+                    Text("Le journal note ce que fait le moteur de voix en essai.")
                         .font(.body)
                         .foregroundStyle(Palette.muted)
                     if let logFile {

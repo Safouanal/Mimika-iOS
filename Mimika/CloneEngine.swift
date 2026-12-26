@@ -37,7 +37,7 @@ actor CloneEngine {
 
     func prepare(language: LangCode, note: @escaping @Sendable (String) -> Void = { _ in }) async throws {
         _ = language
-        try await QwenVoice.shared.prepare(note: note)
+        try await CosyVoice.shared.prepare(note: note)
     }
 
     func audition(_ reference: URL) async -> URL {
@@ -45,15 +45,14 @@ actor CloneEngine {
     }
 
     func speak(text: String, reference: URL, language: LangCode, denoise: Bool = true) async throws -> URL {
-        _ = language
         let spoken = Self.clean(text)
         guard !spoken.isEmpty else { throw CloneEngineError.empty }
         let source = denoise ? await Self.audibleReference(reference) : reference
-        let output = try await QwenVoice.shared.speak(text: spoken, reference: source)
+        let output = try await CosyVoice.shared.speak(text: spoken, reference: source, language: language)
         // Le décalage de hauteur n’est corrigé que s’il est net.
         // Un petit décalage passé dans le vocodeur rendait Pocket métallique.
         if let gap = MediaService.centsOff(output, from: source) {
-            print(String(format: "[Mimika] Qwen pitch gap %+.0f cents", gap))
+            print(String(format: "[Mimika] Cosy pitch gap %+.0f cents", gap))
             if abs(gap) >= 100, abs(gap) <= 350 {
                 return MediaService.matchPitch(of: output, to: source)
             }
