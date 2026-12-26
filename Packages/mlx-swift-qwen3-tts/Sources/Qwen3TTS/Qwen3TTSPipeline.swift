@@ -2,6 +2,27 @@ import Foundation
 import MLX
 import MLXNN
 
+/// Tout ce que Qwen fait, relu par le menu Debug de Mimika.
+public enum QwenRunLog: Sendable {
+    private static let lock = NSLock()
+    private static var items: [String] = []
+
+    public static func add(_ line: String, console: Bool = true) {
+        let clock = Date.now.formatted(date: .omitted, time: .standard)
+        lock.lock()
+        items.append("\(clock)  \(line)")
+        if items.count > 8_000 { items.removeFirst(items.count - 8_000) }
+        lock.unlock()
+        if console { print("[Mimika] \(line)") }
+    }
+
+    public static func lines() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
+    }
+}
+
 /// A chunk of generated audio for streaming playback.
 public struct AudioChunk: Sendable {
     /// Audio samples (Float, 24kHz)

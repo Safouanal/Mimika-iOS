@@ -122,6 +122,20 @@ private struct DebugScreen: View {
                         .font(.system(size: 32, weight: .bold))
                     Text("Version \(AppChangelog.current.version)")
                         .font(.title2.weight(.bold))
+                    Text("Le journal Qwen note chaque phrase, chaque code et le vocodeur.")
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                    if let logFile {
+                        ShareLink(item: logFile) {
+                            Text("Exporter le journal")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    QuietButton(title: "Rafraîchir le journal") {
+                        logFile = model.writeDebugLog()
+                    }
                     Text("Visible seulement pendant le développement.")
                         .font(.body)
                         .foregroundStyle(Palette.muted)

@@ -46,7 +46,7 @@ actor QwenVoice {
             throw CloneEngineError.failed("Qwen n’a pas d’encodeur de voix dans ce modèle.")
         }
         pipeline = loaded
-        print("[Mimika] voice engine Qwen3-TTS 0.6B ready, cloning \(loaded.supportsVoiceCloning)")
+        QwenRunLog.add("modèle chargé, clonage \(loaded.supportsVoiceCloning)")
         note("Qwen3-TTS prêt.")
     }
 
@@ -56,14 +56,18 @@ actor QwenVoice {
         let embedding: [Float]
         if let cached = embeddings[key] {
             embedding = cached
+            QwenRunLog.add("voix déjà en mémoire, \(cached.count) valeurs, \(reference.lastPathComponent)")
         } else {
             let samples = try Self.samples24k(reference)
+            QwenRunLog.add("lecture de l’extrait \(reference.lastPathComponent), \(samples.count) échantillons")
             guard samples.count > 24_000 else { throw CloneEngineError.failed("L’extrait de voix est trop court pour Qwen.") }
             guard let made = pipeline.extractSpeakerEmbedding(audioSamples: samples), !made.isEmpty else {
+                QwenRunLog.add("échec de la prise de voix")
                 throw CloneEngineError.failed("Qwen n’a pas pu prendre la voix de l’extrait.")
             }
             embeddings[key] = made
             embedding = made
+            QwenRunLog.add("voix prise, \(made.count) valeurs")
         }
         // 0.7 laisse de l’intonation. 0.4, utilisé avec Pocket, aplatissait la voix.
         let started = Date()
@@ -71,8 +75,11 @@ actor QwenVoice {
             pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7))
         }.value
         let seconds = Double(samples.count) / 24_000
-        print(String(format: "[Mimika] Qwen spoke %.1fs in %.0fs, no spectral paint", seconds, Date().timeIntervalSince(started)))
-        guard samples.count > 2_400 else { throw CloneEngineError.empty }
+        QwenRunLog.add(String(format: "phrase écrite, %.1f s d’audio en %.0f s", seconds, Date().timeIntervalSince(started)))
+        guard samples.count > 2_400 else {
+            QwenRunLog.add("audio trop court, \(samples.count) échantillons")
+            throw CloneEngineError.empty
+        }
         return try Self.write(samples)
     }
 
@@ -90,6 +97,7 @@ actor QwenVoice {
         Memory.memoryLimit = cap
         didCapMemory = true
         print(String(format: "[Mimika] Qwen memory cap %.0f Mo, cache 1024 Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
+        QwenRunLog.add(String(format: "mémoire plafonnée à %.0f Mo, cache 1024 Mo, %.0f Mo libres", Double(cap) / 1_000_000, Double(available) / 1_000_000))
     }
 
     private func download(note: @escaping @Sendable (String) -> Void) async throws -> URL {

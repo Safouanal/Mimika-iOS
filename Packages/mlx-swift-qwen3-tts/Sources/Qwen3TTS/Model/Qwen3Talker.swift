@@ -339,6 +339,7 @@ nonisolated public class Qwen3Talker: Module {
         let useICL = referenceAudioCodes != nil && referenceTranscript != nil && !referenceTranscript!.isEmpty
         let speakerName = prompt.lowercased()
         let speakerId = config.spk_id[speakerName]
+        QwenRunLog.add("phrase « \(text) » température \(temperature) max \(maxTokens) extrait \(speakerEmbedding == nil ? "non" : "oui") icl \(useICL)")
         print("DEBUG [generateCodes]: entry prompt='\(prompt.prefix(30))' text='\(text.prefix(30))' speakerId=\(speakerId as Any) spkEmbed=\(speakerEmbedding?.shape ?? []) useICL=\(useICL)"); fflush(stdout)
 
         let chatText = "<|im_start|>assistant\n\(text)<|im_end|>\n<|im_start|>assistant\n"
@@ -347,7 +348,7 @@ nonisolated public class Qwen3Talker: Module {
 
         let minTokens = 9
         guard inputIds.shape[1] >= minTokens else {
-            print("DEBUG [generateCodes]: input too short (\(inputIds.shape[1]) < \(minTokens))")
+            QwenRunLog.add("texte trop court pour Qwen, \(inputIds.shape[1]) jetons")
             return []
         }
 
@@ -432,10 +433,11 @@ nonisolated public class Qwen3Talker: Module {
             trailingTextHidden = ttsEosEmbed
         }
 
+        let runStarted = Date()
         print("DEBUG [generateCodes]: inputEmbeds shape=\(inputEmbeds.shape) trailingLen=\(trailingLen)")
         var (h, cache) = self.callAsFunction(inputEmbeds, cache: nil, positionOffset: nil)
         var positionOffset = inputEmbeds.shape[1]
-        print("DEBUG [generateCodes]: prefill done, h shape=\(h.shape), positionOffset=\(positionOffset)")
+        QwenRunLog.add(String(format: "préremplissage %.2f s, %d jetons de texte, position %d", Date().timeIntervalSince(runStarted), trailingLen, positionOffset))
 
         var generatedCodes: [[Int32]] = []
         let eosTokenId: Int32 = Int32(config.codec_eos_token_id)
@@ -444,6 +446,7 @@ nonisolated public class Qwen3Talker: Module {
         var consecutivePad = 0
         let numCodeGroups = config.code_predictor_config.num_code_groups
         print("DEBUG [generateCodes]: numCodeGroups=\(numCodeGroups), acoustic=\(min(QwenCodecBudget.acoustic, numCodeGroups - 1)), code_predictor embeddings=\(code_predictor.codec_embedding.count), lm_heads=\(code_predictor.lm_head.count)")
+        QwenRunLog.add("codes utiles \(min(QwenCodecBudget.acoustic, numCodeGroups - 1) + 1) sur \(numCodeGroups)")
 
         var logits = codec_head(h)
 
@@ -482,10 +485,13 @@ nonisolated public class Qwen3Talker: Module {
             if step < 3 { print("DEBUG [generateCodes]: step \(step) code0=\(code0Value)") }
 
             if code0Value == eosTokenId {
+                QwenRunLog.add("pas \(step) fin de phrase, code \(code0Value)")
                 break
             } else if code0Value == padTokenId {
                 consecutivePad += 1
+                QwenRunLog.add("pas \(step) bourrage \(consecutivePad), code \(code0Value)", console: false)
                 if consecutivePad > 6 {
+                    QwenRunLog.add("pas \(step) arrêt, trop de bourrage")
                     break
                 }
             } else {
@@ -549,17 +555,21 @@ nonisolated public class Qwen3Talker: Module {
 
             // One read for the whole frame, not one per codebook.
             let details = Array(codeTokensGPU.dropFirst())
-            if details.isEmpty {
-                var row = [code0Value]
-                while row.count < numCodeGroups { row.append(0) }
-                generatedCodes.append(row)
-            } else {
+            var row = [code0Value]
+            if !details.isEmpty {
                 let values = concatenated(details.map { $0.reshaped([1]) }, axis: 0).reshaped([-1]).asArray(Int32.self)
-                var row = [code0Value] + values
-                while row.count < numCodeGroups { row.append(0) }
-                generatedCodes.append(row)
+                row.append(contentsOf: values)
             }
+            while row.count < numCodeGroups { row.append(0) }
+            generatedCodes.append(row)
+            let fed = trailingIdx < totalTextTokens ? "texte \(trailingIdx)/\(totalTextTokens)" : "texte fini"
+            QwenRunLog.add("pas \(step) code \(row.prefix(1 + acousticSteps).map(String.init).joined(separator: ",")) \(fed)", console: false)
             generatedCode0Tokens.append(code0Value)
+            if step == 0 || (step + 1) % 25 == 0 {
+                let elapsed = Date().timeIntervalSince(runStarted)
+                let perFrame = elapsed / Double(step + 1) * 1000
+                QwenRunLog.add(String(format: "pas %d, %.1f s, %.0f ms par image", step + 1, elapsed, perFrame))
+            }
         }
 
         cache = []
@@ -573,6 +583,7 @@ nonisolated public class Qwen3Talker: Module {
             return firstCode >= 0 && firstCode < 2048
         }
 
+        QwenRunLog.add(String(format: "codes gardés %d sur %d, en %.1f s", validCodes.count, generatedCodes.count, Date().timeIntervalSince(runStarted)))
         return validCodes
     }
 
@@ -607,10 +618,12 @@ nonisolated public class Qwen3Talker: Module {
         let flatCodes: [Int32] = generatedCodes.flatMap { $0 }
         let codesArray = MLXArray(flatCodes).reshaped([1, generatedCodes.count, numCodeGroups])
 
+        let decodeStarted = Date()
         let audio = decoder.decode(codes: codesArray)
         let flatAudio = audio.reshaped([-1])
         eval(flatAudio)
         let samples = flatAudio.asArray(Float.self)
+        QwenRunLog.add(String(format: "vocodeur %.2f s, %d échantillons, audio %.1f s", Date().timeIntervalSince(decodeStarted), samples.count, Double(samples.count) / 24_000))
 
         guard !samples.isEmpty else {
             return []

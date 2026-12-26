@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import Qwen3TTS
 import Translation
 import UserNotifications
 
@@ -811,6 +812,10 @@ final class AppModel {
         lines.append("")
         lines.append("Analyse")
         lines.append(contentsOf: inspectLog)
+        lines.append("")
+        lines.append("Qwen")
+        let qwen = QwenRunLog.lines()
+        lines.append(contentsOf: qwen.isEmpty ? ["(rien encore)"] : qwen)
         try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
         return url
     }
