@@ -128,9 +128,21 @@ private struct DeepFilterNet {
     let model: MLModel
 
     init(modelURL: URL) throws {
-        let config = MLModelConfiguration()
-        config.computeUnits = .cpuAndNeuralEngine
-        model = try MLModel(contentsOf: modelURL, configuration: config)
+        let order: [MLComputeUnits] = [.cpuAndNeuralEngine, .cpuAndGPU, .all, .cpuOnly]
+        var last: Error = ModelFetchError.missing
+        for units in order {
+            let config = MLModelConfiguration()
+            config.computeUnits = units
+            do {
+                model = try MLModel(contentsOf: modelURL, configuration: config)
+                print("[Mimika] DeepFilterNet3 ready, compute \(units.rawValue)")
+                return
+            } catch {
+                last = error
+                print("[Mimika] DeepFilterNet3 \(units.rawValue) refused: \(error.localizedDescription)")
+            }
+        }
+        throw last
     }
 
     func predict(erb: [Float], real: [Float], imag: [Float], frames: Int, bands: Int, bins: Int, order: Int) throws -> (mask: [Float], coefs: [Float]) {
@@ -176,20 +188,57 @@ enum ModelFetch {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for file in files {
             let destination = root.appendingPathComponent(file)
-            if FileManager.default.fileExists(atPath: destination.path) { continue }
+            if isUsable(destination, file: file) { continue }
+            try? FileManager.default.removeItem(at: destination)
             print("[Mimika] downloading \(file)")
-            guard let url = URL(string: base + file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!) else {
+            guard let remote = URL(string: base + file) else { throw ModelFetchError.missing }
+            try await download(remote, to: destination)
+            guard isUsable(destination, file: file) else {
+                print("[Mimika] \(file) is not a usable model file")
+                try? FileManager.default.removeItem(at: destination)
+                throw ModelFetchError.missing
+            }
+        }
+        return root
+    }
+
+    private static func isUsable(_ url: URL, file: String) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        if file.hasSuffix(".npz") { return data.count > 10_000 && data.starts(with: [0x50, 0x4b, 0x03, 0x04]) }
+        if file.hasSuffix(".mil") { return data.count > 1_000 && data.prefix(7) == Data("program".utf8) }
+        if file.hasSuffix("weight.bin") { return data.count > 500_000 }
+        return data.count > 16
+    }
+
+    /// Follows the Hugging Face redirect itself. A 302 must never be saved as the model.
+    private static func download(_ start: URL, to destination: URL) async throws {
+        var current = start
+        for _ in 0..<6 {
+            var request = URLRequest(url: current)
+            request.setValue("Mimika/1", forHTTPHeaderField: "User-Agent")
+            let (temp, response) = try await URLSession.shared.download(for: request)
+            let http = response as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
+            if let location = http?.value(forHTTPHeaderField: "Location"),
+               (300...399).contains(code),
+               let next = URL(string: location, relativeTo: current)?.absoluteURL {
+                try? FileManager.default.removeItem(at: temp)
+                current = next
+                continue
+            }
+            guard code == 200 else {
+                print("[Mimika] download \(code) \(current.host ?? "")\(current.path)")
+                try? FileManager.default.removeItem(at: temp)
                 throw ModelFetchError.missing
             }
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let (downloaded, response) = try await URLSession.shared.download(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ModelFetchError.missing }
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
-            try FileManager.default.moveItem(at: downloaded, to: destination)
+            try FileManager.default.moveItem(at: temp, to: destination)
+            return
         }
-        return root
+        throw ModelFetchError.missing
     }
 }
 
