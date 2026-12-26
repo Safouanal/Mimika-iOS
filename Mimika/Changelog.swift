@@ -13,6 +13,14 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.6",
+            date: "26 déc. 2026",
+            changes: [
+                "Quatre personnes demandées restent quatre. Le découpage ne s’arrête plus à six.",
+                "Les phrases courtes sont de nouveau regroupées, au lieu de 36 voix séparées."
+            ]
+        ),
+        Note(
             version: "0.10.5",
             date: "26 déc. 2026",
             changes: [

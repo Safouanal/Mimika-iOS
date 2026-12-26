@@ -89,16 +89,9 @@ enum SpeakerSplit {
         } else if hint >= 5 {
             groups = cluster(voiced, join: 0.82, stopAt: 5)
         } else {
-            var current = cluster(voiced, join: 0.74, stopAt: 1)
-            if current.count > hint {
-                current = mergeDown(current, items: voiced, target: hint, floor: 0.66)
-            } else if current.count < hint {
-                current = cluster(voiced, join: 0.84, stopAt: 1)
-                if current.count > hint {
-                    current = mergeDown(current, items: voiced, target: hint, floor: 0.72)
-                }
-            }
-            groups = current
+            // The person asked for an exact count. The closest voices are
+            // merged until that count, even when they are not very alike.
+            groups = grouped(voiced, count: hint)
         }
         return labeled(groups, voiced: voiced, stored: stored)
     }

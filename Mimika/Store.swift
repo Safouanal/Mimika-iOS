@@ -1079,7 +1079,7 @@ final class AppModel {
                 }
                 let cleaned = spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleaned.isEmpty else { return [SpokenLine]() }
-                let pieces = Self.speechPieces(cleaned, pack: false)
+                let pieces = Self.speechPieces(cleaned)
                 let speaker = segment.speaker.isEmpty ? "1" : segment.speaker
                 let anchor = segment.end > segment.start ? segment.start : start
                 let span = max(0.4, timedLine ? segment.end - segment.start : window)
