@@ -13,6 +13,15 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.5",
+            date: "26 déc. 2026",
+            changes: [
+                "Les phrases ne sont plus coupées.",
+                "Qwen reste sur le GPU : un seul passage processeur par image de voix, au lieu de seize, et le cache n’est plus vidé.",
+                "Chaque phrase est envoyée seule, pour garder le calcul court."
+            ]
+        ),
+        Note(
             version: "0.10.4",
             date: "26 déc. 2026",
             changes: [

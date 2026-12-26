@@ -50,7 +50,7 @@ actor QwenVoice {
         note("Qwen3-TTS prêt.")
     }
 
-    func speak(text: String, reference: URL, maxTokens: Int) async throws -> URL {
+    func speak(text: String, reference: URL) async throws -> URL {
         guard let pipeline else { throw CloneEngineError.failed("Qwen3-TTS n’est pas chargé.") }
         let key = reference.path
         let embedding: [Float]
@@ -68,7 +68,7 @@ actor QwenVoice {
         // 0.7 laisse de l’intonation. 0.4, utilisé avec Pocket, aplatissait la voix.
         let started = Date()
         let samples = await Task.detached(priority: .userInitiated) {
-            pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7), maxTokens: maxTokens)
+            pipeline.generate(text: text, speakerEmbedding: embedding, temperature: Float(0.7))
         }.value
         let seconds = Double(samples.count) / 24_000
         print(String(format: "[Mimika] Qwen spoke %.1fs in %.0fs, no spectral paint", seconds, Date().timeIntervalSince(started)))
@@ -82,14 +82,14 @@ actor QwenVoice {
     private static var didCapMemory = false
 
     private static func tightenMemory() {
-        Memory.cacheLimit = 512 * 1024 * 1024
+        Memory.cacheLimit = 1024 * 1024 * 1024
         guard !didCapMemory else { return }
         let available = Int(os_proc_available_memory())
         let margin = 1_200_000_000
         let cap = max(3_200_000_000, available - margin)
         Memory.memoryLimit = cap
         didCapMemory = true
-        print(String(format: "[Mimika] Qwen memory cap %.0f Mo, cache 512 Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
+        print(String(format: "[Mimika] Qwen memory cap %.0f Mo, cache 1024 Mo, %.0f Mo still free", Double(cap) / 1_000_000, Double(available) / 1_000_000))
     }
 
     private func download(note: @escaping @Sendable (String) -> Void) async throws -> URL {

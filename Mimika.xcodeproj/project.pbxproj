@@ -153,8 +153,8 @@
 			packageReferences = (
 				B10000000000000000000080 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				B10000000000000000000083 /* XCRemoteSwiftPackageReference "google-mlkit-swiftpm" */,
-				B10000000000000000000086 /* XCRemoteSwiftPackageReference "mlx-swift-qwen3-tts" */,
 				B10000000000000000000089 /* XCRemoteSwiftPackageReference "mlx-swift" */,
+				B10000000000000000000092 /* XCLocalSwiftPackageReference "Packages/mlx-swift-qwen3-tts" */,
 			);
 			targets = (
 				B10000000000000000000040 /* Mimika */,
@@ -205,14 +205,6 @@
 				version = 9.0.4;
 			};
 		};
-		B10000000000000000000086 /* XCRemoteSwiftPackageReference "mlx-swift-qwen3-tts" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/hamptus/mlx-swift-qwen3-tts";
-			requirement = {
-				kind = exactVersion;
-				version = 0.2.0;
-			};
-		};
 		B10000000000000000000089 /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ml-explore/mlx-swift";
@@ -222,6 +214,13 @@
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B10000000000000000000092 /* XCLocalSwiftPackageReference "Packages/mlx-swift-qwen3-tts" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/mlx-swift-qwen3-tts;
+		};
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		B10000000000000000000081 /* FluidAudio */ = {
@@ -236,7 +235,7 @@
 		};
 		B10000000000000000000087 /* Qwen3TTS */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B10000000000000000000086 /* XCRemoteSwiftPackageReference "mlx-swift-qwen3-tts" */;
+			package = B10000000000000000000092 /* XCLocalSwiftPackageReference "Packages/mlx-swift-qwen3-tts" */;
 			productName = Qwen3TTS;
 		};
 		B10000000000000000000090 /* MLX */ = {
@@ -349,7 +348,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.4;
+				MARKETING_VERSION = 0.10.5;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -388,7 +387,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.4;
+				MARKETING_VERSION = 0.10.5;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -411,7 +410,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.10.4;
+				MARKETING_VERSION = 0.10.5;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mimika.local.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -429,7 +428,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 0.10.4;
+				MARKETING_VERSION = 0.10.5;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mimika.local.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
