@@ -13,6 +13,14 @@ enum AppChangelog {
 
     static let history: [Note] = [
         Note(
+            version: "0.10.7",
+            date: "26 déc. 2026",
+            changes: [
+                "Qwen parle comme l’ancien moteur : un calcul principal par image, plus deux de détail.",
+                "Les treize autres codes, qui prenaient une minute par phrase, sont laissés."
+            ]
+        ),
+        Note(
             version: "0.10.6",
             date: "26 déc. 2026",
             changes: [

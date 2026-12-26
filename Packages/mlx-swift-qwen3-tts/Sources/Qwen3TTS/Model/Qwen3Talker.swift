@@ -443,7 +443,7 @@ nonisolated public class Qwen3Talker: Module {
         var trailingIdx = 0
         var consecutivePad = 0
         let numCodeGroups = config.code_predictor_config.num_code_groups
-        print("DEBUG [generateCodes]: numCodeGroups=\(numCodeGroups), code_predictor embeddings=\(code_predictor.codec_embedding.count), lm_heads=\(code_predictor.lm_head.count)")
+        print("DEBUG [generateCodes]: numCodeGroups=\(numCodeGroups), acoustic=\(min(QwenCodecBudget.acoustic, numCodeGroups - 1)), code_predictor embeddings=\(code_predictor.codec_embedding.count), lm_heads=\(code_predictor.lm_head.count)")
 
         var logits = codec_head(h)
 
@@ -500,7 +500,10 @@ nonisolated public class Qwen3Talker: Module {
             // The 15 detail codebooks stay on the GPU. Reading each one back to
             // the CPU stalled the whole frame; only the first code is needed
             // here, to decide whether the phrase is finished.
-            for codeIdx in 0..<(numCodeGroups - 1) {
+            // Pocket needed one step per frame. Qwen's other thirteen codebooks
+            // are detail, and they are what made each sentence take a minute.
+            let acousticSteps = min(QwenCodecBudget.acoustic, numCodeGroups - 1)
+            for codeIdx in 0..<acousticSteps {
                 let codeInput: MLXArray
                 if codeIdx == 0 {
                     let code0Embed = codec_embedding(nextTokenArray)
@@ -547,10 +550,14 @@ nonisolated public class Qwen3Talker: Module {
             // One read for the whole frame, not one per codebook.
             let details = Array(codeTokensGPU.dropFirst())
             if details.isEmpty {
-                generatedCodes.append([code0Value])
+                var row = [code0Value]
+                while row.count < numCodeGroups { row.append(0) }
+                generatedCodes.append(row)
             } else {
                 let values = concatenated(details.map { $0.reshaped([1]) }, axis: 0).reshaped([-1]).asArray(Int32.self)
-                generatedCodes.append([code0Value] + values)
+                var row = [code0Value] + values
+                while row.count < numCodeGroups { row.append(0) }
+                generatedCodes.append(row)
             }
             generatedCode0Tokens.append(code0Value)
         }

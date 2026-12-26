@@ -639,7 +639,11 @@ nonisolated public class ResidualVectorQuantizer: Module {
     }
 }
 
-// MARK: - SplitResidualVectorQuantizer
+/// Pocket spoke with one small step per audio frame. Qwen's extra codebooks
+/// are the slow part: two of them keep the voice, the other thirteen are skipped.
+enum QwenCodecBudget {
+    static var acoustic = 2
+}
 
 nonisolated public class SplitResidualVectorQuantizer: Module {
     let nQSemantic: Int
@@ -684,8 +688,10 @@ nonisolated public class SplitResidualVectorQuantizer: Module {
     public func decode(_ codes: MLXArray) -> MLXArray {
         var quantized = rvqFirst.decode(codes[0..., 0..<nQSemantic, 0...])
 
-        if codes.shape[1] > nQSemantic {
-            quantized = quantized + rvqRest.decode(codes[0..., nQSemantic..., 0...])
+        let acoustic = min(QwenCodecBudget.acoustic, max(0, codes.shape[1] - nQSemantic))
+        if acoustic > 0 {
+            let end = nQSemantic + acoustic
+            quantized = quantized + rvqRest.decode(codes[0..., nQSemantic..<end, 0...])
         }
         return quantized
     }
