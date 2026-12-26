@@ -29,69 +29,42 @@ enum SpeakerSplit {
         return try await Task.detached(priority: .userInitiated) {
             try await feed?.checkpoint()
             feed?.set(L10n.t("inspect.samples"))
-            var config = DiarizerConfig()
-            config.clusteringThreshold = 0.45
-            config.minSpeechDuration = 0.4
-            let diarizer = DiarizerManager(config: config)
-            diarizer.initialize(models: models)
             let samples = try AudioConverter().resampleAudioFile(url)
-            let regions = speechRegions(samples)
-            let probes = probeClips(regions)
-            feed?.set(String(format: L10n.t("inspect.windows"), probes.count))
-            var embedded: [(Turn, [Float])] = []
-            for (index, window) in probes.enumerated() {
-                try await feed?.checkpoint()
-                if index % 2 == 0 {
-                    feed?.set(String(format: L10n.t("inspect.embed"), index + 1, probes.count))
-                }
-                if let embedding = embedClip(window, samples: samples, diarizer: diarizer) {
-                    embedded.append((window, embedding))
-                }
-            }
-            try await feed?.checkpoint()
+            let seconds = Double(samples.count) / 16_000
             feed?.set(L10n.t("inspect.cluster"))
-            var centers = identities(embedded)
-            var heard: [HeardClip] = []
-            if centers.isEmpty {
-                publishHeard(embedded.map { HeardClip(start: $0.0.start, end: $0.0.end, embedding: $0.1) })
-                return (try? await offline(url: url, threshold: 0.55)) ?? []
-            }
-            let windows = assignmentWindows(regions)
-            var labeled: [Turn] = []
-            for (index, region) in windows.enumerated() {
-                try await feed?.checkpoint()
-                if index % 2 == 0 {
-                    feed?.set(String(format: L10n.t("inspect.assign"), index + 1, windows.count))
+            var best: [Turn] = []
+            var bestSpoken = 0.0
+            if let whole = try? await offline(url: url, threshold: 0.6) {
+                let spoken = spokenDuration(whole)
+                if spoken > bestSpoken {
+                    best = whole
+                    bestSpoken = spoken
                 }
-                let embedding = embedClip(region, samples: samples, diarizer: diarizer)
-                heard.append(HeardClip(start: region.start, end: region.end, embedding: embedding))
-                let speaker: String
-                if let embedding {
-                    let match = bestMatch(embedding, centers: centers)
-                    if match.score < 0.64, region.end - region.start >= 1.2, centers.count < 8 {
-                        let created = "\(centers.count + 1)"
-                        centers.append((speaker: created, center: embedding))
-                        speaker = created
-                    } else {
-                        speaker = match.speaker
+            }
+            if !covers(spoken: bestSpoken, seconds: seconds) {
+                feed?.set(L10n.t("inspect.backup"))
+                if let streamed = try? await online(url: url) {
+                    let spoken = spokenDuration(streamed)
+                    if spoken > bestSpoken {
+                        best = streamed
+                        bestSpoken = spoken
                     }
-                } else if let neighbor = labeled.min(by: {
-                    abs((($0.start + $0.end) / 2) - ((region.start + region.end) / 2))
-                        < abs((($1.start + $1.end) / 2) - ((region.start + region.end) / 2))
-                }) {
-                    speaker = neighbor.speaker
-                } else {
-                    speaker = centers[0].speaker
                 }
-                labeled.append(Turn(speaker: speaker, start: region.start, end: region.end))
             }
-            publishHeard(heard)
-            publishPairs(centers)
-            let isolated = merged(labeled.map {
-                TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
-            })
-            if !isolated.isEmpty { return isolated }
-            return (try? await offline(url: url, threshold: 0.55)) ?? []
+            if covers(spoken: bestSpoken, seconds: seconds), !best.isEmpty {
+                return await remember(best, samples: samples, models: models, feed: feed, seconds: seconds)
+            }
+            let islands = (try? await windowed(samples: samples, models: models, feed: feed)) ?? []
+            let islandSpoken = spokenDuration(islands)
+            if islandSpoken > bestSpoken * 1.15, !islands.isEmpty {
+                print(String(format: "[Mimika] window fallback, spoken %.1fs of %.1fs", islandSpoken, seconds))
+                return islands
+            }
+            if !best.isEmpty {
+                return await remember(best, samples: samples, models: models, feed: feed, seconds: seconds)
+            }
+            print(String(format: "[Mimika] window fallback, spoken %.1fs of %.1fs", islandSpoken, seconds))
+            return islands
         }.value
     }
 
@@ -284,7 +257,7 @@ enum SpeakerSplit {
         return groups
     }
 
-    private static func speechRegions(_ samples: [Float]) -> [Turn] {
+    private static func speechRegions(_ samples: [Float], loose: Bool = false) -> [Turn] {
         let frame = 480
         guard samples.count > frame * 20 else { return [] }
         var energy: [Float] = []
@@ -301,7 +274,8 @@ enum SpeakerSplit {
         }
         let sorted = energy.sorted()
         let median = sorted[sorted.count / 2]
-        let gate = max(0.008, median * 2.2)
+        let scale: Float = loose ? 1.25 : 2.2
+        let gate = max(0.008, median * scale)
         var regions: [Turn] = []
         var open: Int?
         var quiet = 0
@@ -521,6 +495,115 @@ enum SpeakerSplit {
         configuration.computeUnits = .cpuAndGPU
         configuration.allowLowPrecisionAccumulationOnGPU = true
         return configuration
+    }
+
+    /// Whole-file pyannote + VBx first. The 1.5s windows are only a last resort,
+    /// and only with a looser gate: the strict gate kept ~17s of a 90s conversation.
+    private static func windowed(samples: [Float], models: DiarizerModels, feed: InspectFeed?) async throws -> [Turn] {
+        var config = DiarizerConfig()
+        config.clusteringThreshold = 0.45
+        config.minSpeechDuration = 0.4
+        let diarizer = DiarizerManager(config: config)
+        diarizer.initialize(models: models)
+        let regions = speechRegions(samples, loose: true)
+        let probes = probeClips(regions)
+        feed?.set(String(format: L10n.t("inspect.windows"), probes.count))
+        var embedded: [(Turn, [Float])] = []
+        for (index, window) in probes.enumerated() {
+            try await feed?.checkpoint()
+            if index % 2 == 0 {
+                feed?.set(String(format: L10n.t("inspect.embed"), index + 1, probes.count))
+            }
+            if let embedding = embedClip(window, samples: samples, diarizer: diarizer) {
+                embedded.append((window, embedding))
+            }
+        }
+        try await feed?.checkpoint()
+        feed?.set(L10n.t("inspect.cluster"))
+        var centers = identities(embedded)
+        var heard: [HeardClip] = []
+        if centers.isEmpty {
+            publishHeard(embedded.map { HeardClip(start: $0.0.start, end: $0.0.end, embedding: $0.1) })
+            return []
+        }
+        let windows = assignmentWindows(regions)
+        var labeled: [Turn] = []
+        for (index, region) in windows.enumerated() {
+            try await feed?.checkpoint()
+            if index % 2 == 0 {
+                feed?.set(String(format: L10n.t("inspect.assign"), index + 1, windows.count))
+            }
+            let embedding = embedClip(region, samples: samples, diarizer: diarizer)
+            heard.append(HeardClip(start: region.start, end: region.end, embedding: embedding))
+            let speaker: String
+            if let embedding {
+                let match = bestMatch(embedding, centers: centers)
+                if match.score < 0.64, region.end - region.start >= 1.2, centers.count < 8 {
+                    let created = "\(centers.count + 1)"
+                    centers.append((speaker: created, center: embedding))
+                    speaker = created
+                } else {
+                    speaker = match.speaker
+                }
+            } else if let neighbor = labeled.min(by: {
+                abs((($0.start + $0.end) / 2) - ((region.start + region.end) / 2))
+                    < abs((($1.start + $1.end) / 2) - ((region.start + region.end) / 2))
+            }) {
+                speaker = neighbor.speaker
+            } else {
+                speaker = centers[0].speaker
+            }
+            labeled.append(Turn(speaker: speaker, start: region.start, end: region.end))
+        }
+        publishHeard(heard)
+        publishPairs(centers)
+        return merged(labeled.map {
+            TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
+        })
+    }
+
+    private static func spokenDuration(_ turns: [Turn]) -> Double {
+        turns.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+    }
+
+    /// Rejects a timeline that is only the loud peaks. A 14s clip with one
+    /// 7s voice still passes; 17s inside a 90s video does not.
+    private static func covers(spoken: Double, seconds: Double) -> Bool {
+        guard seconds > 0.8, spoken > 0.8 else { return false }
+        let floor = min(8, seconds * 0.45)
+        return spoken >= floor && spoken >= seconds * 0.35
+    }
+
+    /// Keeps each whole-file segment's real time span, with one embedding
+    /// taken from its middle. fit() and the single-speaker path rebuild from this.
+    private static func remember(_ turns: [Turn], samples: [Float], models: DiarizerModels, feed: InspectFeed?, seconds: Double) async -> [Turn] {
+        var config = DiarizerConfig()
+        config.clusteringThreshold = 0.45
+        config.minSpeechDuration = 0.4
+        let diarizer = DiarizerManager(config: config)
+        diarizer.initialize(models: models)
+        var heard: [HeardClip] = []
+        var bySpeaker: [String: [[Float]]] = [:]
+        for (index, turn) in turns.enumerated() {
+            try? await feed?.checkpoint()
+            if index % 3 == 0 {
+                feed?.set(String(format: L10n.t("inspect.embed"), index + 1, turns.count))
+            }
+            let embedding = embedClip(turn, samples: samples, diarizer: diarizer)
+            heard.append(HeardClip(start: turn.start, end: turn.end, embedding: embedding))
+            if let embedding {
+                bySpeaker[turn.speaker, default: []].append(embedding)
+            }
+        }
+        publishHeard(heard)
+        let centers = bySpeaker.keys.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }.compactMap { speaker -> (speaker: String, center: [Float])? in
+            guard let rows = bySpeaker[speaker], !rows.isEmpty else { return nil }
+            return (speaker, mean(rows))
+        }
+        publishPairs(centers)
+        let voices = Set(turns.map(\.speaker)).count
+        print(String(format: "[Mimika] whole video, %d voices, spoken %.1fs of %.1fs", voices, spokenDuration(turns), seconds))
+        return turns
     }
 
     private static func offline(url: URL, threshold: Double) async throws -> [Turn] {

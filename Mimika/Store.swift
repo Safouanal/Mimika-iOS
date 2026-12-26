@@ -425,7 +425,7 @@ final class AppModel {
         }
         let hz = MediaService.pitchHz(of: source) ?? chosen.first?.hz ?? 0
         print(String(format: "[Mimika] voice %@ reference %.1fs at %.0f Hz", speaker, seconds, hz))
-        let filled = seconds > 0 && seconds < 2.5
+        let filled = seconds >= 1.2 && seconds < 2.5
             ? ((try? await MediaService.repeatUntil(url: source, seconds: 6)) ?? source)
             : source
         return try await CloneEngine.shared.referenceClip(from: filled)
@@ -1182,10 +1182,14 @@ final class AppModel {
                     }
                     try set(&job, "lips", "active")
                     detail(&job, "lips", text("job.lipsVision"))
+                    let lastEnd = pacedClips.map(\.line.end).max() ?? 0
+                    let firstStart = pacedClips.map(\.line.start).min() ?? 0
+                    let pictureEnd = max(lastEnd + 0.5, firstStart + 1)
                     let cues = await MediaService.mouthCues(
                         video: videoURL,
-                        windows: pacedClips.map { (start: $0.line.start, end: $0.line.end) }
+                        windows: [(start: 0, end: pictureEnd)]
                     )
+                    print("[Mimika] mouths \(cues.count) across the picture")
                     let canLock = pacedClips.contains { $0.line.end > $0.line.start + 0.2 }
                     var clips: [(start: Double, end: Double, audio: URL)] = []
                     var proposals: [(start: Double, audio: URL, fallbackStart: Double, fallbackAudio: URL, window: Double)] = []
@@ -1201,7 +1205,8 @@ final class AppModel {
                                 windowStart: item.line.start,
                                 windowEnd: item.line.end,
                                 take: item.url,
-                                mouthAt: MediaService.mouthOnset(cues, near: item.line.start)
+                                mouthAt: MediaService.mouthOnset(cues, near: item.line.start),
+                                mouths: cues
                             )
                             proposals.append((aligned.start, aligned.url, item.line.start, item.url, window))
                             tail = max(tail, item.line.end)

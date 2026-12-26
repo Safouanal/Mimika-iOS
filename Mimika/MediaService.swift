@@ -376,7 +376,20 @@ enum MediaService {
                     }
                     tau += 1
                 }
-                if let best = chosen {
+                if let chosenLag = chosen {
+                    var best = chosenLag
+                    let octave = best * 2
+                    if octave <= maxLag {
+                        var dip = max(best + 1, octave - 3)
+                        if dip < maxLag {
+                            while dip + 1 < maxLag, cmndf[dip + 1] < cmndf[dip] {
+                                dip += 1
+                            }
+                            if cmndf[dip] + 0.02 < cmndf[best] {
+                                best = dip
+                            }
+                        }
+                    }
                     var period = Double(best)
                     let previous = Double(cmndf[best - 1])
                     let current = Double(cmndf[best])
@@ -489,17 +502,16 @@ enum MediaService {
 
     /// Places the new take on the original mouth movement. Speed is chosen
     /// once for the whole conversation, so this only lines up the start.
-    /// `mouthAt` is a Vision lip opening. It may nudge the take by at most
-    /// 0.12s, and only when that opening is already close to the voice.
-    static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double? = nil) async -> (url: URL, start: Double) {
+    /// Mouths may slide a line by at most 0.40s, and never onto the next sentence.
+    static func alignTake(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double? = nil, mouths: [(time: Double, open: Float)] = []) async -> (url: URL, start: Double) {
         let fallback = (url: take, start: max(0, windowStart))
         let aligned = try? await Task.detached(priority: .userInitiated) {
-            try Self.alignTakeSync(original: original, windowStart: windowStart, windowEnd: windowEnd, take: take, mouthAt: mouthAt)
+            try Self.alignTakeSync(original: original, windowStart: windowStart, windowEnd: windowEnd, take: take, mouthAt: mouthAt, mouths: mouths)
         }.value
         return aligned ?? fallback
     }
 
-    private static func alignTakeSync(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double?) throws -> (url: URL, start: Double) {
+    private static func alignTakeSync(original: URL, windowStart: Double, windowEnd: Double, take: URL, mouthAt: Double?, mouths: [(time: Double, open: Float)]) throws -> (url: URL, start: Double) {
         let originalSamples = try readSamples(url: original, from: windowStart, to: windowEnd)
         let takeSamples = try readSamples(url: take, from: 0, to: nil)
         guard originalSamples.values.count > 800, takeSamples.values.count > 800 else {
@@ -507,7 +519,6 @@ enum MediaService {
         }
         let originalSpeech = speechBounds(originalSamples.values, rate: originalSamples.rate)
         let takeSpeech = speechBounds(takeSamples.values, rate: takeSamples.rate)
-        let used = take
         let lead = takeSpeech.start
         let onset = windowStart + originalSpeech.start
         var start = max(0, onset - lead)
@@ -515,18 +526,29 @@ enum MediaService {
             reference: originalSamples.values,
             referenceRate: originalSamples.rate,
             referenceOrigin: windowStart,
-            take: try readSamples(url: used, from: 0, to: nil),
+            take: try readSamples(url: take, from: 0, to: nil),
             placedAt: start
         )
         start = max(0, start + nudge)
-        if let mouth = mouthAt {
-            let spokenAt = start + lead
-            let delta = min(0.12, max(-0.12, mouth - spokenAt))
-            if abs(delta) >= 0.02 {
-                start = max(0, start + delta)
+        let span = max(0, windowEnd - windowStart)
+        let limit = min(0.40, max(0.16, span * 0.35))
+        let spokenAt = start + lead
+        let correlated = mouthLag(mouths: mouths, take: takeSamples.values, rate: takeSamples.rate, placedAt: start, limit: limit)
+        var delta = 0.0
+        if abs(correlated) >= 0.02 {
+            delta = min(limit, max(-limit, correlated))
+        } else if let mouth = mouthAt {
+            delta = min(limit, max(-limit, mouth - spokenAt))
+        }
+        if abs(delta) >= 0.02 {
+            let moved = max(0, start + delta)
+            if abs(moved - windowStart) <= 0.42 {
+                start = moved
+            } else if abs(start - windowStart) < 0.42 {
+                start = max(0, windowStart + (moved >= windowStart ? 0.42 : -0.42))
             }
         }
-        return (used, start)
+        return (take, start)
     }
 
     private static func readSamples(url: URL, from: Double, to: Double?) throws -> (values: [Float], rate: Double) {
@@ -636,6 +658,54 @@ enum MediaService {
         return Double(bestShift) * 0.02
     }
 
+    /// How far to slide the take so its loudness lines up with a mouth that is opening.
+    /// Returns 0 when the picture does not agree with the voice, so the caller
+    /// can fall back to the nearest lip opening instead of adding both.
+    private static func mouthLag(mouths: [(time: Double, open: Float)], take: [Float], rate: Double, placedAt: Double, limit: Double) -> Double {
+        guard mouths.count >= 4, limit >= 0.02 else { return 0 }
+        let takeEnvelope = envelope(take, rate: rate)
+        guard takeEnvelope.count > 6 else { return 0 }
+        let origin = mouths.map(\.time).min() ?? 0
+        let last = mouths.map(\.time).max() ?? origin
+        let bins = Int(((last - origin) / 0.02).rounded(.up)) + 1
+        guard bins > 6 else { return 0 }
+        var series = [Float](repeating: 0, count: bins)
+        for cue in mouths {
+            let index = Int(((cue.time - origin) / 0.02).rounded())
+            guard series.indices.contains(index) else { continue }
+            series[index] = max(series[index], cue.open)
+        }
+        let maxShift = max(1, min(20, Int((limit / 0.02).rounded())))
+        let offset = Int(((placedAt - origin) / 0.02).rounded())
+        var bestShift = 0
+        var bestScore: Float = -.greatestFiniteMagnitude
+        var zeroScore: Float = 0
+        var sawZero = false
+        for shift in -maxShift...maxShift {
+            var score: Float = 0
+            var count = 0
+            for index in 0..<takeEnvelope.count {
+                let other = index + offset + shift
+                guard series.indices.contains(other), series[other] > 0 else { continue }
+                score += takeEnvelope[index] * series[other]
+                count += 1
+            }
+            guard count > 4 else { continue }
+            score /= Float(count)
+            if shift == 0 {
+                zeroScore = score
+                sawZero = true
+            }
+            if score > bestScore {
+                bestScore = score
+                bestShift = shift
+            }
+        }
+        guard bestScore > 1e-5 else { return 0 }
+        if sawZero, bestScore <= zeroScore * 1.05 { return 0 }
+        return Double(bestShift) * 0.02
+    }
+
     private static func envelope(_ samples: [Float], rate: Double) -> [Float] {
         let hop = max(1, Int(rate * 0.02))
         var frames: [Float] = []
@@ -652,8 +722,9 @@ enum MediaService {
         return frames
     }
 
-    /// Samples the video and measures how open each mouth is. The face whose
-    /// lips are the most open is treated as the person speaking in that frame.
+    /// Samples the whole picture. The mouth that is opening wins over the one
+    /// that merely looks the most open. The first frame has no baseline, so it
+    /// is not a cue. The stored value is that mouth's aperture.
     static func mouthCues(video: URL, windows: [(start: Double, end: Double)]) async -> [(time: Double, open: Float)] {
         let times = sampleTimes(windows: windows)
         guard !times.isEmpty else { return [] }
@@ -663,22 +734,45 @@ enum MediaService {
         generator.maximumSize = CGSize(width: 480, height: 480)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.04, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.04, preferredTimescale: 600)
-        var cues: [(time: Double, open: Float)] = []
+        var frames: [(time: Double, apertures: [Float])] = []
         let request = VNDetectFaceLandmarksRequest()
         for await result in generator.images(for: times) {
             guard case .success(_, let image, let actual) = result else { continue }
             guard let bitmap = rgba(image) else { continue }
             let handler = VNImageRequestHandler(cgImage: bitmap, orientation: .up, options: [:])
             guard (try? handler.perform([request])) != nil, let faces = request.results else { continue }
-            guard let open = faces.compactMap({ mouthAperture($0) }).max(), open > 0 else { continue }
-            cues.append((actual.seconds, open))
+            let apertures = faces.compactMap { mouthAperture($0) }
+            guard !apertures.isEmpty else { continue }
+            frames.append((actual.seconds, apertures))
         }
-        return cues.sorted { $0.time < $1.time }
+        frames.sort { $0.time < $1.time }
+        var cues: [(time: Double, open: Float)] = []
+        guard frames.count > 1 else { return [] }
+        for index in 1..<frames.count {
+            let gap = frames[index].time - frames[index - 1].time
+            guard gap > 0.02, gap < 0.35 else { continue }
+            var unused = frames[index - 1].apertures
+            var bestRise: Float = 0
+            var bestOpen: Float = 0
+            for open in frames[index].apertures {
+                guard let match = unused.enumerated().min(by: { abs($0.element - open) < abs($1.element - open) }) else { break }
+                unused.remove(at: match.offset)
+                let rise = open - match.element
+                if rise > bestRise {
+                    bestRise = rise
+                    bestOpen = open
+                }
+            }
+            if bestRise > 0.004 {
+                cues.append((frames[index].time, bestOpen))
+            }
+        }
+        return cues
     }
 
-    /// The lip opening nearest `time`, if one starts within 0.16s.
+    /// The lip opening nearest `time`, if one starts within 0.40s.
     static func mouthOnset(_ cues: [(time: Double, open: Float)], near time: Double) -> Double? {
-        let nearby = cues.filter { abs($0.time - time) < 0.45 }.sorted { $0.time < $1.time }
+        let nearby = cues.filter { abs($0.time - time) < 0.70 }.sorted { $0.time < $1.time }
         guard nearby.count >= 3 else { return nil }
         let values = nearby.map(\.open).sorted()
         let quiet = values[values.count / 3]
@@ -686,7 +780,7 @@ enum MediaService {
         guard loud - quiet > 0.012 else { return nil }
         let gate = quiet + (loud - quiet) * 0.45
         var best: Double?
-        var bestDistance = 0.16
+        var bestDistance = 0.40
         for index in 1..<nearby.count {
             let previous = nearby[index - 1]
             let current = nearby[index]
