@@ -112,6 +112,7 @@ private struct DebugScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmRelaunch = false
     @State private var logFile: URL?
+    @State private var openVersions: Set<String> = [AppChangelog.current.version]
 
     var body: some View {
         NavigationStack {
@@ -119,9 +120,20 @@ private struct DebugScreen: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Debug")
                         .font(.system(size: 32, weight: .bold))
+                    Text("Version \(AppChangelog.current.version)")
+                        .font(.title2.weight(.bold))
                     Text("Visible seulement pendant le développement.")
                         .font(.body)
                         .foregroundStyle(Palette.muted)
+                    Text("Versions")
+                        .font(.title2.weight(.bold))
+                        .padding(.top, 8)
+                    Text("Chaque version indique ce qui a été ajouté ou changé.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                    ForEach(AppChangelog.history) { note in
+                        versionCard(note)
+                    }
                     if confirmRelaunch {
                         PrimaryButton(title: "Confirmer le redémarrage") { model.relaunch() }
                     } else {
@@ -167,6 +179,57 @@ private struct DebugScreen: View {
             await model.refreshLanguages()
             logFile = model.writeDebugLog()
         }
+    }
+
+    private func versionCard(_ note: AppChangelog.Note) -> some View {
+        let current = note.version == AppChangelog.current.version
+        return DisclosureGroup(isExpanded: Binding(
+            get: { openVersions.contains(note.version) },
+            set: { expanded in
+                if expanded {
+                    openVersions.insert(note.version)
+                } else {
+                    openVersions.remove(note.version)
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(note.changes, id: \.self) { change in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(Palette.violet)
+                            .frame(width: 6, height: 6)
+                            .padding(.top, 2)
+                        Text(change)
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(note.version)
+                    .font(.headline)
+                if current {
+                    Text("en cours")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Palette.mint, in: Capsule())
+                }
+                Spacer(minLength: 8)
+                Text(note.date)
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(current ? Palette.violet : Palette.line, lineWidth: current ? 1.5 : 1))
     }
 
     private func languageRow(_ code: LangCode) -> some View {

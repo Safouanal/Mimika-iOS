@@ -797,6 +797,7 @@ final class AppModel {
         let enabled = packs.map(\.rawValue).sorted().joined(separator: ", ")
         var lines = [
             "Mimika debug",
+            "Version : \(AppChangelog.current.version)",
             "Écran : \(screen.rawValue)",
             "Langue de l’app : \(appLanguage.rawValue)",
             "Langues activées : \(enabled)",

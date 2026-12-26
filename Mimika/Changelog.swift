@@ -1,0 +1,102 @@
+import Foundation
+
+/// Versions consultables depuis le menu Debug.
+/// La première entrée est la version en cours. On en ajoute une à chaque livraison,
+/// avec seulement ce qui a été ajouté ou changé.
+enum AppChangelog {
+    struct Note: Identifiable, Equatable {
+        var version: String
+        var date: String
+        var changes: [String]
+        var id: String { version }
+    }
+
+    static let history: [Note] = [
+        Note(
+            version: "0.9.0",
+            date: "26 déc. 2026",
+            changes: [
+                "Ajout de cet historique dans le menu Debug.",
+                "Chaque version liste ce qui a été ajouté ou changé.",
+                "Aucun changement sur le doublage : la 0.8.0 reste la version qui traite la vidéo."
+            ]
+        ),
+        Note(
+            version: "0.8.0",
+            date: "26 déc. 2026",
+            changes: [
+                "La vidéo est séparée en une seule fois, plus en morceaux de 1,5 s.",
+                "Si cette séparation ne couvre pas assez de parole, l’app réessaie en continu, puis seulement ensuite par fenêtres.",
+                "Chaque personne est clonée sur un long passage de sa voix, à sa hauteur réelle.",
+                "Une référence plus courte que 1,2 s n’est plus répétée en boucle.",
+                "Les bouches calent le doublage sur toute la durée parlée. Elles ne décident pas qui parle."
+            ]
+        ),
+        Note(
+            version: "0.7.0",
+            date: "26 déc. 2026",
+            changes: [
+                "Chaque réplique est posée sur la voix qui l’a dite, plus découpée selon la durée.",
+                "Si une seule personne est choisie, seule la voix qui parle le plus longtemps est clonée.",
+                "Une réplique qui s’éloigne de cette voix est redite.",
+                "Deux tournures françaises trop littérales sont dites en anglais parlé."
+            ]
+        ),
+        Note(
+            version: "0.6.0",
+            date: "26 déc. 2026",
+            changes: [
+                "DeepFilterNet3 nettoie la référence sur l’iPhone avant le clonage.",
+                "Trois traductions sont comparées : Apple, Google et Apple Intelligence. La meilleure est gardée.",
+                "À l’import, l’app demande combien de personnes parlent, puis propose de garder ce choix ou le nombre détecté."
+            ]
+        ),
+        Note(
+            version: "0.5.0",
+            date: "25 déc. 2026",
+            changes: [
+                "Le clonage tourne sur le GPU. L’encodeur vocal ne passe plus par le Neural Engine.",
+                "La hauteur et la couleur de la voix d’origine sont remises sur chaque réplique.",
+                "Le débit reste proche du naturel, sans grand saut d’une réplique à l’autre.",
+                "Le début de chaque réplique se cale sur les mots reconnus et sur l’ouverture des lèvres."
+            ]
+        ),
+        Note(
+            version: "0.4.0",
+            date: "25 déc. 2026",
+            changes: [
+                "Chaque personne détectée est montrée avant le doublage, avec un extrait et sa langue.",
+                "L’analyse peut être mise en pause. Une langue manquante est proposée au téléchargement.",
+                "Les voix trop proches peuvent être réunies pour ne pas couper une même personne.",
+                "Menu Debug, réservé au développement : cache, langues, export du journal."
+            ]
+        ),
+        Note(
+            version: "0.3.0",
+            date: "25 déc. 2026",
+            changes: [
+                "Les voix sont séparées, et chaque réplique reste dans le temps de la personne qui parle.",
+                "L’app est traduite en français, anglais, allemand, espagnol et italien."
+            ]
+        ),
+        Note(
+            version: "0.2.0",
+            date: "24 déc. 2026",
+            changes: [
+                "Doublage sur l’iPhone d’une vidéo française vers l’anglais, avec clonage de la voix.",
+                "La voix d’origine est coupée sur le résultat.",
+                "Parcours raccourci, écrans en français simple."
+            ]
+        ),
+        Note(
+            version: "0.1.0",
+            date: "24 déc. 2026",
+            changes: [
+                "Première version iPhone.",
+                "Modèles sur l’appareil. FluidAudio est figé en 0.18.8."
+            ]
+        )
+    ]
+
+    static var current: Note { history[0] }
+}
