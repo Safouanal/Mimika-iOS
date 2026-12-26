@@ -301,6 +301,29 @@ private struct PacksScreen: View {
     }
 }
 
+private struct PeopleClashCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let clash = model.speakerClash {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(clash.chosen >= 5 ? model.text("people.clashMore", clash.detected) : model.text("people.clash", clash.chosen, clash.detected))
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                PrimaryButton(title: model.text("people.keep")) {
+                    Task { await model.keepChosenCount() }
+                }
+                QuietButton(title: model.text("people.detected", clash.detected)) {
+                    model.keepDetectedCount()
+                }
+            }
+            .padding(12)
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
+        }
+    }
+}
+
 private struct ImportScreen: View {
     @Environment(AppModel.self) private var model
     @State private var pickerItem: PhotosPickerItem?
@@ -309,18 +332,22 @@ private struct ImportScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ScreenTitle(text: model.text("import.title"))
-            Text(model.text("import.body"))
-                .font(.body)
-                .foregroundStyle(Palette.muted)
-            PhotosPicker(selection: $pickerItem, matching: .videos) {
-                Text(model.text("import.photos"))
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+            if model.pendingImport != nil {
+                peopleList
+            } else {
+                Text(model.text("import.body"))
+                    .font(.body)
+                    .foregroundStyle(Palette.muted)
+                PhotosPicker(selection: $pickerItem, matching: .videos) {
+                    Text(model.text("import.photos"))
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.ink)
+                QuietButton(title: model.text("import.files")) { showFiles = true }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Palette.ink)
-            QuietButton(title: model.text("import.files")) { showFiles = true }
             if !model.statusLine.isEmpty {
                 NoteCard(text: model.statusLine, tone: Palette.coral)
             }
@@ -330,7 +357,7 @@ private struct ImportScreen: View {
             Task { @MainActor in
                 do {
                     if let movie = try await item.loadTransferable(type: VideoTransfer.self) {
-                        await model.importVideo(from: movie.url)
+                        model.stageImport(movie.url)
                     } else {
                         model.statusLine = model.text("import.copyFail")
                     }
@@ -341,8 +368,37 @@ private struct ImportScreen: View {
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
             if case .success(let url) = result {
-                Task { await model.importVideo(from: url) }
+                model.stageImport(url)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var peopleList: some View {
+        Text(model.text("people.ask"))
+            .font(.headline)
+            .fixedSize(horizontal: false, vertical: true)
+        ForEach([1, 2, 3, 4, 5, 0], id: \.self) { count in
+            Button {
+                Task { await model.choosePeople(count) }
+            } label: {
+                Text(peopleTitle(count))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(count == 0 ? Palette.muted : Palette.ink)
+        }
+        QuietButton(title: model.text("people.cancel")) { model.cancelImportChoice() }
+    }
+
+    private func peopleTitle(_ count: Int) -> String {
+        switch count {
+        case 0: model.text("people.unknown")
+        case 1: model.text("people.1")
+        case 5: model.text("people.5")
+        default: model.text("people.n", count)
         }
     }
 }
@@ -390,7 +446,8 @@ private struct PreviewScreen: View {
                 Text(peopleLine)
                     .font(.subheadline.weight(.semibold))
             }
-            PrimaryButton(title: model.text("preview.next")) { model.screen = .languages }
+            PeopleClashCard()
+            PrimaryButton(title: model.text("preview.next"), disabled: model.speakerClash != nil) { model.screen = .languages }
         }
         .onAppear {
             guard player == nil, let url = model.videoURL else { return }
@@ -456,7 +513,8 @@ private struct LanguagesScreen: View {
                     Text(peopleLine)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.muted)
-                    if ceiling > 1 {
+                    PeopleClashCard()
+                    if ceiling > 1, model.speakerClash == nil {
                         Stepper(value: $peopleChoice, in: 1...min(8, ceiling)) {
                             Text(model.text("lang.count"))
                                 .font(.body.weight(.semibold))
@@ -497,7 +555,7 @@ private struct LanguagesScreen: View {
                     ForEach(missingLanguages(draft)) { code in
                         languageDownload(code, source: sourceLanguage(for: code, in: draft))
                     }
-                    PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty || !model.languagesKnown || !missingLanguages(draft).isEmpty) {
+                    PrimaryButton(title: model.text("lang.next"), disabled: draft.segments.isEmpty || !model.languagesKnown || !missingLanguages(draft).isEmpty || model.speakerClash != nil) {
                         for code in PlanLogic.neededLanguages(draft.segments) {
                             model.include(code)
                         }

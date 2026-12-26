@@ -98,6 +98,35 @@ enum SpeakerSplit {
         try await separate(url: url)
     }
 
+    /// Nudges the last analysis toward the number the person chose.
+    /// 1...4 is exact. 5 means five or more. Stops when the voices are clearly different.
+    static func fit(hint: Int) -> [Turn]? {
+        clipLock.lock()
+        let stored = clipSnapshot
+        clipLock.unlock()
+        let voiced = stored.compactMap { clip -> (Turn, [Float])? in
+            guard let embedding = clip.embedding else { return nil }
+            return (Turn(speaker: "", start: clip.start, end: clip.end), embedding)
+        }
+        guard !voiced.isEmpty else { return nil }
+        let groups: [[Int]]
+        if hint >= 5 {
+            groups = cluster(voiced, join: 0.82, stopAt: 5)
+        } else {
+            var current = cluster(voiced, join: 0.74, stopAt: 1)
+            if current.count > hint {
+                current = mergeDown(current, items: voiced, target: hint, floor: 0.66)
+            } else if current.count < hint {
+                current = cluster(voiced, join: 0.84, stopAt: 1)
+                if current.count > hint {
+                    current = mergeDown(current, items: voiced, target: hint, floor: 0.72)
+                }
+            }
+            groups = current
+        }
+        return labeled(groups, voiced: voiced, stored: stored)
+    }
+
     /// How many people the last analysis can split into. 0 before a video is analysed.
     static func speakerLimit() -> Int {
         clipLock.lock()
@@ -158,6 +187,77 @@ enum SpeakerSplit {
     }
 
     /// Keeps merging the closest voices until exactly `count` people remain.
+    private static func cluster(_ items: [(Turn, [Float])], join: Float, stopAt: Int) -> [[Int]] {
+        var groups: [[Int]] = items.indices.map { [$0] }
+        while groups.count > max(1, stopAt) {
+            var bestI = 0
+            var bestJ = 1
+            var bestScore: Float = -2
+            for left in groups.indices {
+                for right in (left + 1)..<groups.count {
+                    let score = weakestLink(groups[left], groups[right], items)
+                    if score > bestScore {
+                        bestScore = score
+                        bestI = left
+                        bestJ = right
+                    }
+                }
+            }
+            guard bestScore >= join, bestJ < groups.count else { break }
+            groups[bestI].append(contentsOf: groups[bestJ])
+            groups.remove(at: bestJ)
+        }
+        return groups
+    }
+
+    private static func mergeDown(_ groups: [[Int]], items: [(Turn, [Float])], target: Int, floor: Float) -> [[Int]] {
+        var groups = groups
+        while groups.count > max(1, target) {
+            var bestI = 0
+            var bestJ = min(1, groups.count - 1)
+            var bestScore: Float = -2
+            for left in groups.indices {
+                for right in (left + 1)..<groups.count {
+                    let score = weakestLink(groups[left], groups[right], items)
+                    if score > bestScore {
+                        bestScore = score
+                        bestI = left
+                        bestJ = right
+                    }
+                }
+            }
+            guard bestScore >= floor else { break }
+            groups[bestI].append(contentsOf: groups[bestJ])
+            groups.remove(at: bestJ)
+        }
+        return groups
+    }
+
+    private static func labeled(_ groups: [[Int]], voiced: [(Turn, [Float])], stored: [HeardClip]) -> [Turn]? {
+        var labeled: [Turn] = []
+        var centers: [(speaker: String, center: [Float])] = []
+        for (ordinal, group) in groups.enumerated() {
+            let name = "\(ordinal + 1)"
+            centers.append((speaker: name, center: mean(group.map { voiced[$0].1 })))
+            for index in group {
+                let turn = voiced[index].0
+                labeled.append(Turn(speaker: name, start: turn.start, end: turn.end))
+            }
+        }
+        for clip in stored where clip.embedding == nil {
+            let middle = (clip.start + clip.end) / 2
+            let speaker = labeled.min(by: {
+                abs((($0.start + $0.end) / 2) - middle) < abs((($1.start + $1.end) / 2) - middle)
+            })?.speaker ?? "1"
+            labeled.append(Turn(speaker: speaker, start: clip.start, end: clip.end))
+        }
+        publishPairs(centers)
+        let isolated = merged(labeled.map {
+            TimedSpeakerSegment(speakerId: $0.speaker, embedding: [], startTimeSeconds: Float($0.start), endTimeSeconds: Float($0.end), qualityScore: 1)
+        })
+        return isolated.isEmpty ? nil : isolated
+    }
+
     private static func grouped(_ items: [(Turn, [Float])], count: Int) -> [[Int]] {
         var groups: [[Int]] = items.indices.map { [$0] }
         let target = max(1, min(count, items.count))

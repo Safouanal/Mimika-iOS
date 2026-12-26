@@ -8,6 +8,12 @@ enum AppScreen: String, Codable {
     case welcome, privacy, home, packs, importMedia, preview, languages, confirm, processing, result, compare, settings, profiles
 }
 
+struct SpeakerClash: Equatable {
+    /// 1...4, or 5 when the person chose “5 or more”.
+    var chosen: Int
+    var detected: Int
+}
+
 enum JobStatus: String, Codable {
     case running, paused, ready, cancelled, failed
 }
@@ -100,6 +106,10 @@ final class AppModel {
     var downloadableLanguages: Set<LangCode> = []
     var languagesKnown = false
     var analyzing = false
+    var pendingImport: URL?
+    /// 0 means “I don’t know”. 1...4 is an exact count. 5 means five or more.
+    var peopleGuess: Int?
+    var speakerClash: SpeakerClash?
     var recounting = false
     private var recountToken = 0
     var inspectPaused = false
@@ -187,6 +197,7 @@ final class AppModel {
             audioURL = nil
             job = nil
             analyzing = true
+            speakerClash = nil
             draft = Draft(
                 fileName: source.lastPathComponent,
                 duration: probe.duration,
@@ -212,6 +223,41 @@ final class AppModel {
             analyzing = false
             statusLine = error.localizedDescription
         }
+    }
+
+    func stageImport(_ url: URL) {
+        pendingImport = url
+        speakerClash = nil
+        statusLine = ""
+    }
+
+    func cancelImportChoice() {
+        pendingImport = nil
+    }
+
+    func choosePeople(_ count: Int) async {
+        guard let url = pendingImport else { return }
+        pendingImport = nil
+        peopleGuess = count
+        speakerClash = nil
+        await importVideo(from: url)
+    }
+
+    func keepChosenCount() async {
+        guard let clash = speakerClash else { return }
+        let limit = max(1, SpeakerSplit.speakerLimit())
+        let target = clash.chosen >= 5 ? min(limit, max(5, clash.detected)) : clash.chosen
+        guard target >= 1, limit >= target, clash.chosen < 5 || target >= 5 else {
+            speakerClash = nil
+            statusLine = text("people.cant")
+            return
+        }
+        speakerClash = nil
+        await setSpeakerCount(target)
+    }
+
+    func keepDetectedCount() {
+        speakerClash = nil
     }
 
     func setSpeakerCount(_ count: Int) async {
@@ -334,6 +380,12 @@ final class AppModel {
             try await inspectFeed.checkpoint()
             noteInspect(text("inspect.people"))
             var found = try await SpeakerSplit.separate(url: audio, feed: inspectFeed)
+            if let guess = peopleGuess, guess > 0, let adjusted = SpeakerSplit.fit(hint: guess), !adjusted.isEmpty {
+                let before = Set(found.map(\.speaker)).count
+                let after = Set(adjusted.map(\.speaker)).count
+                if after != before { noteInspect(text("people.corrected")) }
+                found = adjusted
+            }
             try Task.checkCancellation()
             try await inspectFeed.checkpoint()
             inspectFeed.set("")
@@ -409,7 +461,14 @@ final class AppModel {
             draft.turns = found.map { SpeechTurn(speaker: $0.speaker, start: $0.start, end: $0.end) }
             draft.segments = cards
             self.draft = draft
-            statusLine = cards.isEmpty ? text("inspect.fail") : text("inspect.found", Set(cards.map(\.speaker)).count)
+            let detected = Set(cards.map(\.speaker)).count
+            if let guess = peopleGuess, guess > 0 {
+                let differs = guess >= 5 ? detected < 5 : detected != guess
+                speakerClash = differs ? SpeakerClash(chosen: guess, detected: detected) : nil
+            } else {
+                speakerClash = nil
+            }
+            statusLine = cards.isEmpty ? text("inspect.fail") : text("inspect.found", detected)
             save()
             await refreshLanguages()
         } catch is CancellationError {
